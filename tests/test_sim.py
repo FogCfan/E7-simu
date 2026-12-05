@@ -494,3 +494,52 @@ def test_kill_on_close_job_kills_child_when_parent_dies():
     time.sleep(1.5)
     tl = subprocess.run(["tasklist", "/FI", f"PID eq {pid}"], capture_output=True, text=True).stdout
     assert str(pid) not in tl
+
+
+@_renode
+def test_set_camera_frame_a_chaud_relue_a_la_capture_suivante():
+    """Session démarrée SANS image : gris 0x80, puis image injectée en cours de route, puis une autre."""
+    base, addr = 0x49030000, 0x02100000
+
+    def snap(s):
+        s._mon.cmd(f"sysbus WriteDoubleWord {base + 0x28:#x} 0x4")           # 4 pixels x 1 ligne
+        s._mon.cmd(f"sysbus WriteDoubleWord {base + 0x30:#x} {addr:#x}")
+        s._mon.cmd(f"sysbus WriteDoubleWord {base:#x} 0x11")                  # START | SNAPSHOT
+        return s.read_mem(addr, 4)
+
+    with sim.Session() as s:
+        s.load_elf("m55_hp", HELLO_HP)
+        s.start()
+        assert s.run_until("Hello World!", 60)
+        s.pause()
+        assert snap(s) == b"\x80\x80\x80\x80"
+        s.set_camera_frame(4, 1, b"\x01\x02\x03\x04")
+        assert snap(s) == b"\x01\x02\x03\x04"
+        s.set_camera_frame(2, 1, b"\xaa\xbb")                                 # rééchantillonnée en 4 px
+        assert snap(s) == b"\xaa\xaa\xbb\xbb"
+
+
+def test_stack_watermark_voit_un_saut_de_pile_de_3_ko():
+    """Mémoire simulée : pile de 8 Ko, SP à 0x1000+8192 ; un saut de 3 Ko laisse la fenêtre de 1 Ko intacte."""
+    limit, size = 0x2000, 8192
+    sp = limit + size
+    pat = sim.Session.STACK_PATTERN.to_bytes(4, "little")
+    mem = bytearray(pat * (size // 4))
+    reads = []
+
+    s = sim.Session.__new__(sim.Session)
+    s._painted = {"m55_hp": (limit, sp)}
+    s._wm_low, s._wm_full_at, s._running = {}, {}, True
+    s.read_mem = lambda a, n, core=None: (reads.append((a, n)), bytes(mem[a - limit:a - limit + n]))[1]
+
+    mem[size - 64:size] = b"\x01" * 64                       # 64 o utilisés
+    assert s.stack_watermark("m55_hp") == 64
+    # saut de 3 Ko : seul le mot le plus bas est écrit, la zone intermédiaire reste au motif
+    mem[size - 3072 - 64:size - 3072 - 60] = b"\x02\x02\x02\x02"
+    assert s.stack_watermark("m55_hp") == 64                  # en marche, avant le balayage : fenêtre seule
+    s._wm_full_at["m55_hp"] -= sim.Session.WM_FULL_SCAN_S + 1  # balayage périodique échu
+    assert s.stack_watermark("m55_hp") == 3072 + 64
+    # à l'arrêt : balayage complet immédiat, sans attendre la période
+    mem[100:104] = b"\x03\x03\x03\x03"
+    s._running = False
+    assert s.stack_watermark("m55_hp") == size - 100

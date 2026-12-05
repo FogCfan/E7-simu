@@ -14,6 +14,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from functools import lru_cache
 
+import hashlib
+import os
+import tempfile
+from pathlib import Path
+
 import numpy as np
 
 SUBKERNEL_MAX = 8  # ArchitectureFeatures.SubKernelMax (hauteur = largeur)
@@ -51,8 +56,67 @@ class WeightGeometry:
     ofm_ublock_depth: int
 
 
+def _disk_dir() -> Path | None:
+    """Cache disque (permutations, poids décodés) : E7TWIN_NPU_CACHE, « off » le désactive. Purement un
+    accélérateur : le contenu est entièrement déterminé par sa clé (géométrie/flux + version de Vela)."""
+    d = os.environ.get("E7TWIN_NPU_CACHE")
+    if d == "off":
+        return None
+    p = Path(d) if d else Path(tempfile.gettempdir()) / "e7twin_npu_cache"
+    try:
+        p.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return None
+    return p
+
+
+def _disk_key(kind: str, *parts) -> str:
+    try:
+        from importlib.metadata import version
+        ver = version("ethos-u-vela")
+    except Exception:  # noqa: BLE001
+        ver = "?"
+    h = hashlib.sha1(("|".join([kind, ver] + [str(x) for x in parts])).encode() if not any(
+        isinstance(x, bytes) for x in parts) else b"|".join(
+        [kind.encode(), ver.encode()] + [x if isinstance(x, bytes) else str(x).encode() for x in parts]))
+    return f"{kind}-{h.hexdigest()}.npy"
+
+
+def _disk_load(name: str):
+    d = _disk_dir()
+    if d is None:
+        return None
+    try:
+        return np.load(d / name)
+    except Exception:  # noqa: BLE001 - absent ou corrompu : on recalcule
+        return None
+
+
+def _disk_store(name: str, arr: np.ndarray) -> None:
+    d = _disk_dir()
+    if d is None:
+        return
+    try:
+        tmp = d / f"{name}.{os.getpid()}.tmp"
+        with open(tmp, "wb") as f:
+            np.save(f, arr)
+        os.replace(tmp, d / name)
+    except OSError:
+        pass
+
+
 @lru_cache(maxsize=256)
 def _permutation(g: WeightGeometry) -> np.ndarray:
+    key = _disk_key("perm", g)
+    perm = _disk_load(key)
+    if perm is not None:
+        return perm.astype(np.int64)
+    perm = _permutation_probe(g)
+    _disk_store(key, perm.astype(np.int32))
+    return perm
+
+
+def _permutation_probe(g: WeightGeometry) -> np.ndarray:
     """Indice (dans le volume OHWI aplati) de chaque position du flux décodé, -1 = bourrage.
 
     On encode, avec le codeur de Vela, des volumes dont chaque valeur vaut 1 + bit b de son
@@ -82,6 +146,16 @@ def _permutation(g: WeightGeometry) -> np.ndarray:
 
 def decode_weights(stream: bytes, g: WeightGeometry) -> np.ndarray:
     """Flux mlw d'un cœur → poids int16 [ofm_depth, kh, kw, ifm_depth] (OHWI)."""
+    key = _disk_key("w", g, bytes(stream))
+    hit = _disk_load(key)
+    if hit is not None:
+        return hit.astype(np.int64)
+    out = _decode_weights(stream, g)
+    _disk_store(key, out.astype(np.int16))
+    return out
+
+
+def _decode_weights(stream: bytes, g: WeightGeometry) -> np.ndarray:
     perm = _permutation(g)
     dec = np.asarray(_codec().decode(bytearray(stream)), dtype=np.int64)
     if len(dec) < len(perm):

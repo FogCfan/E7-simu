@@ -619,6 +619,8 @@ class Session:
         self._booted = False
         self._running = False
         self._painted: dict[str, tuple[int, int]] = {}
+        self._wm_low: dict[str, int] = {}
+        self._wm_full_at: dict[str, float] = {}   # dernier balayage complet (horloge monotone)
         self._log_off = 0
         self._scan_lock = threading.Lock()
         self._mhu_q: list[MhuEvent] = []
@@ -955,6 +957,34 @@ class Session:
 
     _FB_BPP = {"ARGB8888": 4, "RGBA8888": 4, "RGB888": 3, "RGB565": 2, "ARGB1555": 2, "ARGB4444": 2, "AL44": 1, "AL8": 1}
 
+    def set_camera_frame(self, w: int, h: int, data: bytes) -> None:
+        """Remplace l'image de la caméra simulée à chaud : le CPI la relit à la capture suivante (date de modification).
+        `data` : w*h octets RAW8 (mosaïque Bayer GRBG). Écriture atomique (temporaire + `os.replace`, quelques essais
+        sur PermissionError : Renode peut lire le fichier au même moment). Avant `start`, devient l'image de départ."""
+        w, h = int(w), int(h)
+        data = bytes(data)
+        if w <= 0 or h <= 0 or len(data) != w * h:
+            raise ValueError(f"trame caméra : {len(data)} octets reçus, {w}x{h} = {w * h} attendus")
+        self.camera_image = (w, h, data)
+        if self._workdir is None:
+            return
+        d = self._workdir / "stubs"
+        d.mkdir(parents=True, exist_ok=True)
+        dst = d / stubs.CAMERA_FRAME_FILE
+        tmp = d / f"{stubs.CAMERA_FRAME_FILE}.{os.getpid()}.{threading.get_ident()}.tmp"
+        tmp.write_bytes(w.to_bytes(4, "big") + h.to_bytes(4, "big") + data)
+        try:
+            for i in range(10):
+                try:
+                    os.replace(tmp, dst)
+                    return
+                except PermissionError:
+                    if i == 9:
+                        raise
+                    time.sleep(0.02 * (i + 1))
+        finally:
+            tmp.unlink(missing_ok=True)
+
     def read_framebuffer(self, coherent: bool = True) -> dict | None:
         """Image affichée par le CDC200 simulé, ou None si l'écran n'est pas actif.
 
@@ -1009,6 +1039,11 @@ class Session:
         return {"width": pitch // bpp, "height": height, "format": fmt, "pitch": pitch, "address": addr, "data": data}
 
     # -- mesures (agent 05) : instructions, pile, MHU, fautes
+    def executed_instructions(self, core: str) -> int:
+        """ExecutedInstructions seul (1 commande monitor) : lecture légère pour le sondage des métriques."""
+        self._open()
+        return int(self._mon.cmd(f"{self._cpus[core]} ExecutedInstructions"), 0)
+
     def cpu_stats(self, core: str) -> dict:
         """{instructions, halted_or_wfi, pc} d'un cœur, d'après l'état du CPU Renode.
 
@@ -1030,6 +1065,7 @@ class Session:
         return {"instructions": instr, "halted_or_wfi": halted, "pc": pc}
 
     STACK_PATTERN = 0xDEADBEEF
+    WM_FULL_SCAN_S = 10.0  # période du balayage complet du watermark de pile (temps réel)
     MEM_SETTLE_S = 0.5  # délai après `start` avant toute lecture mémoire en marche (cf. read_mem)
 
     def _stack_bounds(self, core: str) -> tuple[int, int] | None:
@@ -1054,6 +1090,8 @@ class Session:
         f.write_bytes(self.STACK_PATTERN.to_bytes(4, "little") * ((sp - limit) // 4))
         self._mon.cmd(f"sysbus LoadBinary @{self._rel(f)} {limit:#x} {self._cpus[core]}")
         self._painted[core] = (limit, sp)
+        self._wm_low.pop(core, None)
+        self._wm_full_at.pop(core, None)
         return True
 
     def stack_watermark(self, core: str) -> int | None:
@@ -1061,12 +1099,42 @@ class Session:
         if core not in self._painted:
             return None
         limit, sp = self._painted[core]
-        data = self.read_mem(limit, sp - limit, core)
         pat = self.STACK_PATTERN.to_bytes(4, "little")
-        for i in range(0, len(data), 4):
-            if data[i:i + 4] != pat:
-                return sp - (limit + i)
-        return 0
+        # Incrémental : la pile ne fait que descendre ; `low` = plus bas mot déjà vu utilisé. On ne relit que la
+        # fenêtre juste sous `low` (1 lecture de 1 Kio au lieu de toute la pile) et on l'étend tant qu'elle est entamée.
+        low = self._wm_low.get(core)
+        if low is None:  # première lecture : pile entière
+            self._wm_full_at[core] = time.monotonic()
+            data = self.read_mem(limit, sp - limit, core)
+            for i in range(0, len(data), 4):
+                if data[i:i + 4] != pat:
+                    self._wm_low[core] = limit + i
+                    return sp - (limit + i)
+            self._wm_low[core] = sp
+            return 0
+        # Balayage complet de [limit, low) : fenêtre de 1 Kio insuffisante si la pile saute de plus (grand tableau local
+        # peu écrit : la zone juste sous `low` reste intacte, la descente est plus bas). Fait en un seul read_mem (une
+        # pause), à l'arrêt/pause (gratuit : pas de pause à poser) et au plus toutes les WM_FULL_SCAN_S s réelles.
+        now = time.monotonic()
+        if low > limit and (not self._running or now - self._wm_full_at.get(core, 0.0) >= self.WM_FULL_SCAN_S):
+            self._wm_full_at[core] = now
+            data = self.read_mem(limit, low - limit, core)
+            hit = next((i for i in range(0, len(data), 4) if data[i:i + 4] != pat), None)
+            if hit is not None:
+                low = limit + hit
+                self._wm_low[core] = low
+            return sp - low
+        while low > limit:
+            lo = max(limit, low - 1024)
+            data = self.read_mem(lo, low - lo, core)
+            hit = next((i for i in range(0, len(data), 4) if data[i:i + 4] != pat), None)
+            if hit is None:
+                break
+            low = lo + hit
+            self._wm_low[core] = low
+            if hit != 0:
+                break
+        return sp - low
 
     def _scan_log(self) -> None:
         """Lit les lignes NOUVELLES du log Renode (incrémental) et en extrait événements MHU, aborts CPU et accès

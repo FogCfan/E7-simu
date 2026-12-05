@@ -1,7 +1,8 @@
 # CPI (interface camera) d'Alif — E7 Twin (agent 04), IronPython 2.7 (Renode 1.17).
 # Charge comme e7_stub.py via un script genere par e7twin/renode/stubs.py qui definit avant ce fichier :
 #   BLOCK, NVICS, IRQ_NUMBER : nom du bloc, NVIC locaux a piloter, ligne (345 = CAM_IRQ)
-#   IMAGE  : chemin d'un fichier [largeur u32 BE][hauteur u32 BE][octets gris] ecrit par l'hote, ou '' (gris uni 0x80)
+#   IMAGE  : chemin d'un fichier [largeur u32 BE][hauteur u32 BE][octets gris] ecrit par l'hote (relu si sa date change ;
+#            absent : gris uni 0x80)
 #   BPP    : octets par pixel ecrits dans le frame buffer (1 : RAW8 suppose, non source — voir FIDELITE.md)
 # Modele : a l'ecriture de CAM_CTRL avec START, le « capteur » ecrit d'un coup une trame complete a l'adresse
 # CAM_FRAME_ADDR (taille = largeur CAM_VIDEO_FCFG[13:0] x (lignes CAM_VIDEO_FCFG[27:16] + 1) x BPP), puis leve
@@ -36,13 +37,15 @@ def make_frame(width, rows, bpp, image):
 
 
 class Cpi(object):
-    def __init__(self, bpp, image, write_mem, warn=None):
-        self.bpp, self.image, self.write_mem, self.warn = bpp, image, write_mem, warn
+    def __init__(self, bpp, image, write_mem, warn=None, reload=None):
+        # reload() -> None (inchange / illisible) ou nouvelle image (w, h, octets) : appele a chaque capture
+        self.bpp, self.image, self.write_mem, self.warn, self.reload = bpp, image, write_mem, warn, reload
         self.regs = {}
         self.intr = 0
         self.frames = 0
         self.last = None                  # (adresse, largeur, lignes) de la derniere trame ecrite (tests)
         self._seen = set()
+        self._cache = None
 
     def level(self):
         return (self.intr & self.regs.get(O_INTR_ENA, 0)) != 0
@@ -73,10 +76,26 @@ class Cpi(object):
         if not addr or n == 0:
             self._note(False, O_CTRL)
             return
-        self.write_mem(addr, make_frame(width, rows, self.bpp, self.image))
+        if self.reload:
+            try:
+                new = self.reload()
+            except Exception as e:
+                new = None                    # lecture impossible / tronquee : on garde l'image precedente
+                self._note_msg("image camera illisible, image precedente conservee : %s" % e)
+            if new is not None:
+                self.image = new
+        c = self._cache      # trame re-echantillonnee mise en cache : meme image + meme geometrie = memes octets
+        if c is None or c[0] is not self.image or c[1:4] != (width, rows, self.bpp):
+            c = self._cache = (self.image, width, rows, self.bpp, make_frame(width, rows, self.bpp, self.image))
+        self.write_mem(addr, c[4])
         self.frames += 1
         self.last = (addr, width, rows)
         self.intr |= (I_STOP if snapshot else I_VSYNC)
+
+    def _note_msg(self, msg):
+        if self.warn and msg not in self._seen:
+            self._seen.add(msg)
+            self.warn(msg)
 
     def _note(self, is_read, off):
         if (is_read, off) not in self._seen:
@@ -86,16 +105,43 @@ class Cpi(object):
                     BLOCK, "lecture" if is_read else "ecriture", off))
 
 
-def _load_image(path):
-    if not path:
-        return None
+def parse_image(raw):
+    """[w u32 BE][h u32 BE][octets] -> (w, h, octets) ; ValueError si tronque."""
+    raw = bytearray(raw)
+    if len(raw) < 8:
+        raise ValueError("fichier trop court")
+    w = (raw[0] << 24) | (raw[1] << 16) | (raw[2] << 8) | raw[3]
+    h = (raw[4] << 24) | (raw[5] << 16) | (raw[6] << 8) | raw[7]
+    if w <= 0 or h <= 0 or len(raw) - 8 != w * h:
+        raise ValueError("fichier tronque (%d octets pour %dx%d)" % (len(raw) - 8, w, h))
+    return (w, h, raw[8:])
+
+
+class ImageFile(object):
+    """Suit un fichier de trame : `poll()` renvoie une nouvelle image si la date de modification a change."""
+    def __init__(self, path, mtime=None, read=None):
+        self.path, self.stamp, self._mtime = path, None, mtime
+        self._read = read
+
+    def poll(self):
+        if not self.path:
+            return None
+        st = self._mtime(self.path)
+        if st is None or st == self.stamp:
+            return None
+        img = parse_image(self._read(self.path))     # leve si tronque : stamp inchange, on reessaiera
+        self.stamp = st
+        return img
+
+
+def _file_io():
     import clr
     clr.AddReference('System')
     from System.IO import File
-    raw = bytearray(File.ReadAllBytes(path))
-    w = (raw[0] << 24) | (raw[1] << 16) | (raw[2] << 8) | raw[3]
-    h = (raw[4] << 24) | (raw[5] << 16) | (raw[6] << 8) | raw[7]
-    return (w, h, raw[8:])
+
+    def mtime(path):
+        return File.GetLastWriteTimeUtc(path).Ticks if File.Exists(path) else None
+    return mtime, lambda path: File.ReadAllBytes(path)
 
 
 try:
@@ -110,9 +156,15 @@ if request is not None:
         from System import Array, Byte
 
         def _wm(addr, data):
-            self.GetMachine().SystemBus.WriteBytes(Array[Byte](list(data)), addr)
+            self.GetMachine().SystemBus.WriteBytes(Array[Byte](data), addr)
 
-        _dev = Cpi(BPP, _load_image(IMAGE), _wm, lambda m: self.WarningLog(m))
+        _mt, _rd = _file_io()
+        _imgf = ImageFile(IMAGE, _mt, _rd)
+        try:
+            _img0 = _imgf.poll()
+        except Exception:
+            _img0 = None
+        _dev = Cpi(BPP, _img0, _wm, lambda m: self.WarningLog(m), _imgf.poll)
         _irq_state = [False]
     else:
         if request.IsRead:

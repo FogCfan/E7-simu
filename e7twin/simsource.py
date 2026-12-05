@@ -3,12 +3,12 @@
 Cadence
 -------
 Un thread unique interroge la session (monitor telnet, un aller-retour par commande) :
-- chaque poll coûte ~4 commandes par cœur chargé (`ExecutedInstructions`, `PC`, `IsHalted`, lecture du
-  mot à PC) + 1 pour le temps virtuel ; l'ordre de grandeur est de 10 à 50 ms par poll ;
-- cadence visée : un poll toutes les `period` s (0,25 s par défaut = 4 Hz) ; si un poll dure plus longtemps,
+- chaque poll coûte 1 commande par cœur chargé (`ExecutedInstructions`) + 1 pour le temps virtuel
+  (avant le cycle 29 : 4 à 6 par cœur, PC/IsHalted/lecture à PC inutilisés) ;
+- cadence visée : un poll toutes les `period` s (0,5 s par défaut = 2 Hz) ; si un poll dure plus longtemps,
   le suivant part tout de suite (la cadence réelle est donc ≤ 4 Hz, publiée dans `status()["poll_hz"]`) ;
 - les fautes (CFSR/HFSR) et le watermark de pile (lecture de toute la pile) sont plus chers : ils ne sont
-  relevés que tous les `slow_every` polls (4 → ~1 Hz).
+  relevés que tous les `slow_every` polls (2 → ~1 Hz).
 Le serveur diffuse à 10 Hz mais ne republie un `sample` que lorsqu'un nouveau a été calculé.
 
 Charge : load_pct = 100 × Δinstructions / (fréquence × Δtemps virtuel), hypothèse **CPI = 1**
@@ -69,7 +69,7 @@ QUEUE_MAX = 2000 # lignes UART / événements gardés entre deux relevés du Web
 
 class SimSource:
     def __init__(self, board: board_mod.Board | None = None, *, session_factory: Callable[[], Any] | None = None,
-                 check_fn: Callable[..., Any] | None = None, period: float = 0.25, slow_every: int = 4,
+                 check_fn: Callable[..., Any] | None = None, period: float = 0.5, slow_every: int = 2,
                  profile: bool = False, session_opts: dict[str, Any] | None = None):
         self.board = board or board_mod.load()
         # Options de Session (se_mock, uart_tx_bypass, console_uart, stub_fn, camera_image) : défauts du serveur,
@@ -326,6 +326,15 @@ class SimSource:
             self._fb_cache = (now, fb)
             return fb
 
+    def set_camera_frame(self, w: int, h: int, data: bytes) -> None:
+        """Trame RAW8 Bayer GRBG vers la caméra simulée (`Session.set_camera_frame`, agent 04).
+        RuntimeError sans session ou sans méthode ; ValueError si la taille est incohérente."""
+        with self._lock:
+            fn = getattr(self._session, "set_camera_frame", None) if self._session is not None else None
+            if fn is None:
+                raise RuntimeError("aucune simulation chargée (ou caméra non supportée)")
+            fn(w, h, data)
+
     def profile(self, core: str) -> dict:
         """Top 20 des fonctions par instructions exclusives (profiler Renode CollapsedStack, symboles de l'ELF
         résolus par Renode). Activé à la demande (ou au `load` avec `profile=True`) : la collecte commence alors,
@@ -402,7 +411,9 @@ class SimSource:
             # la rafale du boot est donc comptée dans la première fenêtre au lieu d'être perdue.
             self._last_vt = 0.0
             self._last_instr = {c.id: 0 for c in active}
-        raw = {c.id: s.cpu_stats(c.id)["instructions"] for c in active}
+        # 1 commande par cœur (ExecutedInstructions) : PC / IsHalted / lecture du mot à PC ne servent pas ici
+        light = getattr(s, "executed_instructions", None)
+        raw = {c.id: (light(c.id) if light is not None else s.cpu_stats(c.id)["instructions"]) for c in active}
         self._instr_total = dict(raw)  # cumul brut, toujours à jour (même sans nouvel échantillon)
         dt = vt - self._last_vt
         if dt <= 1e-9:

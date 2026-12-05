@@ -41,7 +41,7 @@
     try { body = await r.json(); } catch (_) { /* corps vide */ }
     if (!r.ok) {
       const d = body && body.detail;
-      throw new Error(typeof d === "string" ? d : (r.status + " " + r.statusText));
+      const err = new Error(typeof d === "string" ? d : (r.status + " " + r.statusText)); err.status = r.status; throw err;
     }
     return body;
   }
@@ -61,7 +61,7 @@
       ex_build: "Compiler", ex_building: "Compilation… (peut prendre une minute)", ex_build_all: "Compiler les exemples manquants ({0})", ex_progress: "{0}/{1} : {2}", ex_build_fail: "La compilation a échoué.", ex_build_err: "Erreur : {0}", ex_log: "Journal de compilation",
       ex_loading: "Chargement des exemples…", ex_none: "Aucun exemple disponible.",
       ex_built: "compilé", ex_notbuilt: "non compilé", ex_cores: "Cœurs", ex_verify: "Vérifier", ex_simulate: "Simuler",
-      imp_elf_title: "Importer un ELF", imp_drop: "Déposez un fichier .elf ici ou cliquez pour choisir",
+      imp_elf_title: "Importer un ELF", imp_drop: "Glisse ton fichier .elf, .axf, .out ou .c ici, ou clique pour le choisir",
       imp_src_title: "Compiler un main.c", imp_core: "Cœur", imp_name: "Nom", imp_compile: "Compiler",
       imp_log: "Log de compilation", imp_uploading: "Envoi de « {0} »…", imp_compiling: "Compilation en cours…",
       imp_ok: "ELF prêt : {0}", imp_failed: "La compilation a échoué.", imp_err_line: "ligne {0}",
@@ -74,6 +74,9 @@
       cam_pick: "Image", booting: "démarrage…", cam_none: "(aucune)",
       adv_title: "Options avancées (contournements)", adv_warn: "Attention : ces options éloignent la simulation de la carte réelle.", adv_se: "Écho Secure Enclave (MHU)", adv_uart_tx: "UART TX direct, DMA non modélisé", adv_stub: "Neutraliser white_balance, VCVT FP16 non géré par Renode", adv_console: "UART console", cam_label: "Image caméra (.npy)", cam_ok: "Image « {0} » : {1}×{2}", cam_err: "Échec de l’envoi de l’image",
       err_action: "Action impossible", err_http: "Erreur", err_network: "Serveur injoignable.",
+      disp_rot: "Pivoter 180°", disp_rot_note: "Orientation du panneau corrigée à l'affichage (vérifiée sur carte) ; le tampon brut du firmware est retourné.",
+      live_source: "Source caméra", live_npy: "Image fixe (.npy)", live_screen: "Écran du PC", live_webcam: "Webcam du PC", live_fps: "Images/s", live_start: "Démarrer la capture", live_stop: "Arrêter", live_sent: "{0} images envoyées", live_wait: "Pas de simulation en cours : envoi en attente", live_ended: "Flux terminé", live_denied: "Capture refusée", live_err: "Erreur d'envoi",
+      st1_title: "Ton programme", link_title: "Lier un fichier de mon projet", link_name_ph: "nom (facultatif)", link_btn: "Lier", link_help: "Colle le chemin du .axf/.elf ou du dossier de build ; le simulateur reprendra automatiquement la dernière version compilée, sans recopier.", linked_title: "Programmes liés", linked_none: "Aucun programme lié.", linked_missing: "fichier introuvable", linked_choose: "Choisir", linked_unlink: "Retirer le lien", linked_built: "dernière compilation", link_need: "Colle d'abord un chemin.", link_ok: "Lien créé : {0}", link_404: "Chemin introuvable : vérifie le chemin collé (fichier ou dossier de build).", link_422: "Aucun programme compilé trouvé dans ce dossier : as-tu lancé la compilation ?", link_409: "Ce nom est déjà pris : retire le lien existant ou choisis un autre nom.", up_422: "Ce fichier n'est pas un ELF valide.", imp_bad_ext: "Format non reconnu : utilise .elf, .axf, .out ou .c.", st2_title: "Réglages", st2_pick: "Programme : {0} · cœur {1}", st2_adv: "Voir / modifier les options avancées", st2_nopick: "Choisis ou importe un programme à l'étape 1.", preset_project: "Réglages du projet (e7twin.json)", preset_auto: "Firmware caméra AIDGE détecté : réglages appliqués", preset_none: "Réglages par défaut", st3_title: "Simuler", st3_go: "Simuler maintenant", orig_user: "réglages enregistrés", orig_project: "réglages du projet (e7twin.json)", orig_auto: "détection AIDGE", orig_none: "réglages par défaut", orig_manual: "modifiés à la main", opts_save_proj: "Enregistrer ces réglages dans le projet (e7twin.json)", opts_save_confirm: "Le fichier e7twin.json sera écrit dans le dossier du projet lié ; pense à le versionner avec git. Continuer ?", opts_saved: "Enregistré : {0}", opts_save_409: "Réservé aux programmes liés.", mine_linked: "lié", cam_img_err: "Image illisible", cam_img_422: "Image refusée par le serveur (taille ou format).",
       sub_display: "Écran", disp_note: "Émulation : image lue dans le framebuffer, sans timing DSI",
       disp_off: "Écran inactif — le firmware n'a pas encore programmé le contrôleur CDC200",
       disp_state: "{0}×{1} · format {2} · framebuffer {3} · {4} images/s",
@@ -94,7 +97,7 @@
       ex_build: "Build", ex_building: "Building… (may take a minute)", ex_build_all: "Build missing examples ({0})", ex_progress: "{0}/{1}: {2}", ex_build_fail: "The build failed.", ex_build_err: "Error: {0}", ex_log: "Build log",
       ex_loading: "Loading examples…", ex_none: "No example available.",
       ex_built: "built", ex_notbuilt: "not built", ex_cores: "Cores", ex_verify: "Check", ex_simulate: "Simulate",
-      imp_elf_title: "Import an ELF", imp_drop: "Drop an .elf file here or click to choose",
+      imp_elf_title: "Import an ELF", imp_drop: "Drop your .elf, .axf, .out or .c file here, or click to choose",
       imp_src_title: "Build a main.c", imp_core: "Core", imp_name: "Name", imp_compile: "Build",
       imp_log: "Build log", imp_uploading: "Uploading “{0}”…", imp_compiling: "Building…",
       imp_ok: "ELF ready: {0}", imp_failed: "The build failed.", imp_err_line: "line {0}",
@@ -107,6 +110,9 @@
       cam_pick: "Image", booting: "starting…", cam_none: "(none)",
       adv_title: "Advanced options (workarounds)", adv_warn: "Warning: these options move the simulation away from the real board.", adv_se: "Secure Enclave echo (MHU)", adv_uart_tx: "Direct UART TX, DMA not modelled", adv_stub: "Neutralise white_balance, FP16 VCVT unsupported by Renode", adv_console: "Console UART", cam_label: "Camera image (.npy)", cam_ok: "Image “{0}”: {1}×{2}", cam_err: "Image upload failed",
       err_action: "Action failed", err_http: "Error", err_network: "Server unreachable.",
+      disp_rot: "Rotate 180°", disp_rot_note: "Panel orientation corrected at display time (verified on the board); the firmware's raw buffer is upside down.",
+      live_source: "Camera source", live_npy: "Fixed image (.npy)", live_screen: "PC screen", live_webcam: "PC webcam", live_fps: "Frames/s", live_start: "Start capture", live_stop: "Stop", live_sent: "{0} frames sent", live_wait: "No simulation running: sending on hold", live_ended: "Stream ended", live_denied: "Capture denied", live_err: "Send error",
+      st1_title: "Your program", link_title: "Link a file from my project", link_name_ph: "name (optional)", link_btn: "Link", link_help: "Paste the path of the .axf/.elf or of the build folder; the simulator will automatically pick up the latest build, no copying.", linked_title: "Linked programs", linked_none: "No linked program.", linked_missing: "file not found", linked_choose: "Choose", linked_unlink: "Remove link", linked_built: "last build", link_need: "Paste a path first.", link_ok: "Linked: {0}", link_404: "Path not found: check the pasted path (file or build folder).", link_422: "No built program found in this folder: did you run the build?", link_409: "This name is already taken: remove the existing link or pick another name.", up_422: "This file is not a valid ELF.", imp_bad_ext: "Unrecognised format: use .elf, .axf, .out or .c.", st2_title: "Settings", st2_pick: "Program: {0} · core {1}", st2_adv: "View / edit the advanced options", st2_nopick: "Pick or import a program in step 1.", preset_project: "Project settings (e7twin.json)", preset_auto: "AIDGE camera firmware detected: settings applied", preset_none: "Default settings", st3_title: "Simulate", st3_go: "Simulate now", orig_user: "saved settings", orig_project: "project settings (e7twin.json)", orig_auto: "AIDGE detection", orig_none: "default settings", orig_manual: "edited by hand", opts_save_proj: "Save these settings in the project (e7twin.json)", opts_save_confirm: "The file e7twin.json will be written in the linked project's folder; remember to commit it with git. Continue?", opts_saved: "Saved: {0}", opts_save_409: "Only for linked programs.", mine_linked: "linked", cam_img_err: "Unreadable image", cam_img_422: "Image rejected by the server (size or format).",
       sub_display: "Display", disp_note: "Emulation: image read from the framebuffer, no DSI timing",
       disp_off: "Display inactive — the firmware has not programmed the CDC200 controller yet",
       disp_state: "{0}×{1} · format {2} · framebuffer {3} · {4} fps",
@@ -127,7 +133,7 @@
       ex_build: "编译", ex_building: "正在编译…（可能需要一分钟）", ex_build_all: "编译缺失的示例（{0}）", ex_progress: "{0}/{1}：{2}", ex_build_fail: "编译失败。", ex_build_err: "错误：{0}", ex_log: "编译日志",
       ex_loading: "正在加载示例…", ex_none: "没有可用的示例。",
       ex_built: "已编译", ex_notbuilt: "未编译", ex_cores: "核心", ex_verify: "检查", ex_simulate: "仿真",
-      imp_elf_title: "导入 ELF", imp_drop: "将 .elf 文件拖到此处，或点击选择",
+      imp_elf_title: "导入 ELF", imp_drop: "将 .elf、.axf、.out 或 .c 文件拖到此处，或点击选择",
       imp_src_title: "编译 main.c", imp_core: "核心", imp_name: "名称", imp_compile: "编译",
       imp_log: "编译日志", imp_uploading: "正在上传“{0}”…", imp_compiling: "正在编译…",
       imp_ok: "ELF 已就绪：{0}", imp_failed: "编译失败。", imp_err_line: "第 {0} 行",
@@ -140,6 +146,9 @@
       cam_pick: "图像", booting: "启动中…", cam_none: "（无）",
       adv_title: "高级选项（变通方案）", adv_warn: "注意：这些选项会使仿真偏离真实开发板。", adv_se: "Secure Enclave 回显 (MHU)", adv_uart_tx: "直接 UART TX，不模拟 DMA", adv_stub: "禁用 white_balance（Renode 不支持 FP16 VCVT）", adv_console: "控制台 UART", cam_label: "相机图像 (.npy)", cam_ok: "图像“{0}”：{1}×{2}", cam_err: "图像上传失败",
       err_action: "操作失败", err_http: "错误", err_network: "无法连接服务器。",
+      disp_rot: "旋转 180°", disp_rot_note: "显示时已校正面板方向（已在开发板上验证）；固件的原始缓冲区是倒置的。",
+      live_source: "摄像头来源", live_npy: "固定图像 (.npy)", live_screen: "电脑屏幕", live_webcam: "电脑摄像头", live_fps: "帧/秒", live_start: "开始捕获", live_stop: "停止", live_sent: "已发送 {0} 帧", live_wait: "没有正在运行的仿真：发送暂停", live_ended: "视频流已结束", live_denied: "捕获被拒绝", live_err: "发送错误",
+      st1_title: "你的程序", link_title: "链接我项目中的文件", link_name_ph: "名称（可选）", link_btn: "链接", link_help: "粘贴 .axf/.elf 或构建文件夹的路径；模拟器会自动使用最新编译的版本，无需复制。", linked_title: "已链接的程序", linked_none: "没有已链接的程序。", linked_missing: "找不到文件", linked_choose: "选择", linked_unlink: "移除链接", linked_built: "最近编译", link_need: "请先粘贴路径。", link_ok: "已链接：{0}", link_404: "找不到路径：请检查粘贴的路径（文件或构建文件夹）。", link_422: "此文件夹中没有已编译的程序：是否已运行编译？", link_409: "该名称已被占用：请移除现有链接或换一个名称。", up_422: "该文件不是有效的 ELF。", imp_bad_ext: "无法识别的格式：请使用 .elf、.axf、.out 或 .c。", st2_title: "设置", st2_pick: "程序：{0} · 核心 {1}", st2_adv: "查看 / 修改高级选项", st2_nopick: "请在第 1 步选择或导入程序。", preset_project: "项目设置 (e7twin.json)", preset_auto: "检测到 AIDGE 摄像头固件：已应用设置", preset_none: "默认设置", st3_title: "仿真", st3_go: "立即仿真", orig_user: "已保存的设置", orig_project: "项目设置 (e7twin.json)", orig_auto: "AIDGE 检测", orig_none: "默认设置", orig_manual: "手动修改", opts_save_proj: "将这些设置保存到项目 (e7twin.json)", opts_save_confirm: "e7twin.json 将写入已链接项目的文件夹；请记得用 git 提交。是否继续？", opts_saved: "已保存：{0}", opts_save_409: "仅限已链接的程序。", mine_linked: "已链接", cam_img_err: "无法读取图像", cam_img_422: "服务器拒绝了该图像（尺寸或格式）。",
       sub_display: "显示屏", disp_note: "仿真：从帧缓冲区读取图像，不含 DSI 时序",
       disp_off: "显示屏未启用——固件尚未配置 CDC200 控制器",
       disp_state: "{0}×{1} · 格式 {2} · 帧缓冲区 {3} · {4} 帧/秒",
@@ -158,12 +167,16 @@
   function applyLang() {
     document.documentElement.lang = LANG === "zh" ? "zh-CN" : LANG;
     document.querySelectorAll("[data-i18n]").forEach((n) => { n.textContent = T(n.dataset.i18n, n.textContent); });
+    document.querySelectorAll("[data-i18n-ph]").forEach((n) => n.setAttribute("placeholder", T(n.dataset.i18nPh)));
     document.querySelectorAll("[data-i18n-aria]").forEach((n) => n.setAttribute("aria-label", T(n.dataset.i18nAria)));
     document.querySelectorAll("[data-i18n-title]").forEach((n) => n.setAttribute("title", T(n.dataset.i18nTitle)));
     $("btn-lang").value = LANG;
+    if (typeof LIVE !== "undefined") { if (LIVE.msg) liveMsg(LIVE.msg[0], ...LIVE.msg[1]); if (LIVE.stream || LIVE.sent) liveCount(); }
     applyStatus({});
     if (wsState) setWs(wsState.kind, wsState.key, ...wsState.args);
     if (S.tab === "programs") { renderExamples(); renderMine(); }
+    if (S.tab === "import") { renderLinked(); renderStep2(); }
+    if (S.optsOrigin) setOrigin(S.optsOrigin);
     if (S.tab === "tests") renderTests();
     if (S.lastReport) { clear($("ver-report")); renderVerify(S.lastReport); }
   }
@@ -198,8 +211,17 @@
     document.querySelectorAll("main > section").forEach((s) => { s.hidden = s.id !== "view-" + t; });
     if (t === "programs") showPview(S.pview);
     if (t === "tests") loadTests();
+    if (t === "import") loadMine();
     if (t === "sim") showView(S.view); else stopProfile();
   }
+  const ROT_KEY = "e7twin-display-rot";   // défaut : pivoté (orientation constatée sur la carte réelle)
+  function applyRot() {
+    const on = $("display-rot").checked;
+    $("display-img").classList.toggle("rot180", on);
+    try { localStorage.setItem(ROT_KEY, on ? "1" : "0"); } catch (_) { /* ignoré */ }
+  }
+  { let v = null; try { v = localStorage.getItem(ROT_KEY); } catch (_) { /* ignoré */ }
+    $("display-rot").checked = v !== "0"; $("display-rot").addEventListener("change", applyRot); applyRot(); }
   let dispOn = false, dispInfo = null, dispFrames = 0, dispT0 = 0, dispFps = 0;
   function renderDisplayState() {
     const st = $("display-state"); if (!st) return;
@@ -689,10 +711,10 @@
     catch (e) { $("ex-msg").textContent = T("err_http") + " : " + e.message; return; }
     renderExamples();
   }
-  function actionButtons(box, elfs) {      // elfs : {core: chemin}
+  function actionButtons(box, elfs, name) {      // elfs : {core: chemin}
     const b1 = el("button", { type: "button" }, T("ex_verify")), b2 = el("button", { type: "button", class: "primary" }, T("ex_simulate"));
     b1.addEventListener("click", () => verifyElfs(elfs));
-    b2.addEventListener("click", () => simulateElfs(elfs));
+    b2.addEventListener("click", () => simulateElfs(elfs, name));
     box.appendChild(b1); box.appendChild(b2);
   }
   const EXSTATE = {};   // name -> {msg, log, open} : échec de compilation conservé au changement de langue
@@ -791,34 +813,71 @@
 
   // options avancées de /api/sim/load : les cinq champs sont toujours envoyés (contrat : champ présent = remplace)
   let CAMERA = null;
-  const optsKey = (prog) => "e7twin-sim-opts:" + prog;
+  const OPTVAL = { uart: "", stub: "" };   // valeurs exactes du préréglage (ex. stub_fn "a,b")
   const progName = (path) => String(path).split(/[\\/]/).pop().replace(/\.(elf|axf)$/i, "").replace(/_(hp|he)$/, "");
   function simLoadBody(core, path) {
     return {
       core, path,
       se_mock: $("adv-se").checked,
-      uart_tx_bypass: $("adv-uart-tx").checked ? "uart_send" : "",
-      stub_fn: $("adv-stub").checked ? "white_balance" : "",
+      uart_tx_bypass: $("adv-uart-tx").checked ? (OPTVAL.uart || "uart_send") : "",
+      stub_fn: $("adv-stub").checked ? (OPTVAL.stub || "white_balance") : "",
       console_uart: $("adv-console").value.trim(),
       camera_image: $("cam-select").value || "",
     };
   }
   function currentOpts() {
-    return { se: $("adv-se").checked, tx: $("adv-uart-tx").checked, stub: $("adv-stub").checked, console: $("adv-console").value.trim(), cam: $("cam-select").value || "" };
+    return { se_mock: $("adv-se").checked, uart_tx_bypass: $("adv-uart-tx").checked ? (OPTVAL.uart || "uart_send") : "", stub_fn: $("adv-stub").checked ? (OPTVAL.stub || "white_balance") : "",
+      console_uart: $("adv-console").value.trim(), camera_image: $("cam-select").value || "" };
   }
   // optsDirty : une option a été modifiée à la main depuis le dernier lancement ; elle est alors
-  // enregistrée sous le programme réellement lancé (jamais sous le précédent).
+  // enregistrée (PUT) sous le programme réellement lancé (jamais sous le précédent).
   let optsDirty = false;
-  function saveOpts(prog) { if (prog) try { localStorage.setItem(optsKey(prog), JSON.stringify(currentOpts())); } catch (_) { /* ignoré */ } }
-  async function restoreOpts(prog) {
-    S.simProg = prog;
-    if (optsDirty) { saveOpts(prog); optsDirty = false; return; }   // choix manuel : on garde les cases
-    let o = null; try { o = JSON.parse(localStorage.getItem(optsKey(prog))); } catch (_) { /* ignoré */ }
-    if (!o) { saveOpts(prog); return; }
-    $("adv-se").checked = !!o.se; $("adv-uart-tx").checked = !!o.tx; $("adv-stub").checked = !!o.stub; $("adv-console").value = o.console || "";
-    await refreshCams(o.cam || "");
-    if (o.se || o.tx || o.stub || o.console || o.cam) $("sim-adv").open = true;
+  const simoptsUrl = (prog) => "/api/programs/" + encodeURIComponent(prog) + "/simopts";
+  async function saveOpts(prog) {
+    if (!prog) return;
+    try { await api(simoptsUrl(prog), { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(currentOpts()) }); }
+    catch (_) { /* ELF hors build/uploads (404) : options non mémorisées */ }
   }
+  async function applyOpts(o) {
+    OPTVAL.uart = typeof o.uart_tx_bypass === "string" ? o.uart_tx_bypass : ""; OPTVAL.stub = Array.isArray(o.stub_fn) ? o.stub_fn.join(",") : (typeof o.stub_fn === "string" ? o.stub_fn : "");
+    $("adv-se").checked = !!o.se_mock; $("adv-uart-tx").checked = !!o.uart_tx_bypass; $("adv-stub").checked = !!o.stub_fn;
+    $("adv-console").value = o.console_uart || "";
+    await refreshCams(o.camera_image || "");
+    if (o.se_mock || o.uart_tx_bypass || o.stub_fn || o.console_uart || o.camera_image) $("sim-adv").open = true;
+  }
+  const presetUrl = (prog) => "/api/programs/" + encodeURIComponent(prog) + "/preset";
+  // options à appliquer : d'abord celles de l'utilisateur, puis le préréglage (projet / auto) ; null si le programme est inconnu (404)
+  async function fetchOpts(prog) {
+    let o; try { o = await api(simoptsUrl(prog)); } catch (_) { return null; }
+    if (o && Object.keys(o).length) return { o, origin: "user" };
+    try { const p = await api(presetUrl(prog)); if (p && p.source && p.options) return { o: p.options, origin: p.source, core: p.core }; } catch (_) { /* pas de préréglage */ }
+    return { o: null, origin: "none" };
+  }
+  function setOrigin(origin) {
+    S.optsOrigin = origin;
+    const b = $("opts-origin"); b.textContent = T("orig_" + (origin === "project" || origin === "auto" || origin === "user" || origin === "manual" ? origin : "none"));
+  }
+  async function refreshLinked(prog) {
+    S.simLinked = false;
+    try { const l = await api("/api/programs"); S.simLinked = (l || []).some((x) => x.name === prog && x.origin === "linked"); } catch (_) { /* ignoré */ }
+    $("opts-save-proj").hidden = !S.simLinked;
+  }
+  async function restoreOpts(prog, core) {
+    S.simProg = prog; S.simCore = core || S.simCore;
+    await refreshLinked(prog);
+    if (optsDirty) { await saveOpts(prog); optsDirty = false; setOrigin("manual"); return; }   // choix manuel : on garde les cases
+    const r = await fetchOpts(prog); if (!r) { setOrigin("none"); return; }   // 404 : on garde les cases affichées
+    if (r.o) { await applyOpts(r.o); setOrigin(r.origin); return; }
+    await saveOpts(prog); setOrigin("none");
+  }
+  $("opts-save-proj").addEventListener("click", async () => {
+    const msg = $("opts-save-msg"); if (!S.simProg || !confirm(T("opts_save_confirm"))) return;
+    try {
+      await api(simoptsUrl(S.simProg), { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(currentOpts()) });
+      const r = await api(presetUrl(S.simProg) + "/save", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ core: S.simCore || (execCores()[0] || {}).id }) });
+      msg.textContent = TF("opts_saved", r.path || "e7twin.json");
+    } catch (e) { msg.textContent = e.status === 409 ? T("opts_save_409") : e.message; }
+  });
   async function refreshCams(selected) {
     const sel = $("cam-select"), keep = selected === undefined ? sel.value : selected;
     let list = [];
@@ -827,19 +886,91 @@
     list.forEach((c) => sel.appendChild(el("option", { value: c.name }, `${c.name} (${c.width}×${c.height})`)));
     sel.value = list.some((c) => c.name === keep) ? keep : "";
   }
-  ["adv-se", "adv-uart-tx", "adv-stub", "adv-console", "cam-select"].forEach((id) => $(id).addEventListener("change", () => { optsDirty = true; }));
+  ["adv-se", "adv-uart-tx", "adv-stub", "adv-console", "cam-select"].forEach((id) => $(id).addEventListener("change", () => { optsDirty = true; setOrigin("manual"); }));
   $("cam-file").addEventListener("change", async () => {
     const f = $("cam-file").files[0], info = $("cam-info"); if (!f) return;
     try {
-      const r = await api("/api/camera?name=" + encodeURIComponent(f.name), { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: f });
+      let r;
+      if (/\.npy$/i.test(f.name)) r = await api("/api/camera?name=" + encodeURIComponent(f.name), { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: f });
+      else {                                   // image : décodée ici, recadrée au carré, 560x560 RGB
+        let bmp; try { bmp = await createImageBitmap(f); } catch (_) { throw new Error(T("cam_img_err")); }
+        const rgb = squareRgb(bmp, bmp.width, bmp.height); if (bmp.close) bmp.close();
+        const nm = f.name.replace(/\.[^.]+$/, "").replace(/[^A-Za-z0-9_-]/g, "_") || "image";
+        try { r = await api("/api/camera/image?name=" + encodeURIComponent(nm) + "&w=" + LIVE.size + "&h=" + LIVE.size, { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: rgb }); }
+        catch (e2) { throw new Error(e2.status === 422 ? T("cam_img_422") : e2.message); }
+      }
       info.textContent = TF("cam_ok", r.name, r.width, r.height);
       await refreshCams(r.name); optsDirty = true;
     } catch (e) { info.textContent = T("cam_err") + " : " + e.message; }
   });
   refreshCams("");
-  async function simulateElfs(elfs) {
+  // ---------- caméra en direct (écran / webcam du PC) -> POST /api/camera/live ----------
+  const LIVE = { stream: null, timer: null, busy: false, sent: 0, size: 560, canvas: document.createElement("canvas"), msg: null };
+  const LIVE_KEY = "e7twin-live";
+  function liveMsg(key, ...a) { LIVE.msg = key ? [key, a] : null; $("live-msg").textContent = key ? TF(key, ...a) : ""; }
+  function liveCount() { $("live-count").textContent = TF("live_sent", LIVE.sent); }
+  function liveSaveCfg() { try { localStorage.setItem(LIVE_KEY, JSON.stringify({ src: $("live-src").value, fps: $("live-fps").value })); } catch (_) { /* ignoré */ } }
+  function liveUi() {
+    const live = $("live-src").value !== "npy", on = !!LIVE.stream;
+    $("live-ctl").hidden = !live; $("live-video").hidden = !on;
+    $("live-start").disabled = on; $("live-stop").disabled = !on;
+    $("live-src").disabled = on; $("cam-file").disabled = $("cam-select").disabled = live && on;
+  }
+  function liveStop(key) {
+    clearTimeout(LIVE.timer); LIVE.timer = null;
+    if (LIVE.stream) LIVE.stream.getTracks().forEach((t) => { t.onended = null; t.stop(); });
+    LIVE.stream = null; $("live-video").srcObject = null; LIVE.busy = false;
+    liveMsg(key || null); liveUi();
+  }
+  async function liveStart() {
+    const src = $("live-src").value; if (src === "npy" || LIVE.stream) return;
+    liveMsg(null);
+    try {
+      const md = navigator.mediaDevices;
+      LIVE.stream = src === "screen" ? await md.getDisplayMedia({ video: true, audio: false }) : await md.getUserMedia({ video: true, audio: false });
+    } catch (e) { LIVE.stream = null; liveMsg("live_denied"); $("live-msg").textContent += " (" + (e && e.name || e) + ")"; liveUi(); return; }
+    LIVE.stream.getTracks().forEach((t) => { t.onended = () => liveStop("live_ended"); });
+    const v = $("live-video"); v.srcObject = LIVE.stream; try { await v.play(); } catch (_) { /* aperçu seulement */ }
+    LIVE.sent = 0; liveCount(); liveUi(); liveTick();
+  }
+  function liveFrameRgb() { const v = $("live-video"); return squareRgb(v, v.videoWidth, v.videoHeight); }
+  function squareRgb(src, vw, vh) {       // recadrage carré centré -> 560x560 -> RGBA vers RGB (vidéo, image décodée)
+    const n = LIVE.size;
+    if (!vw || !vh) return null;
+    const side = Math.min(vw, vh), c = LIVE.canvas; c.width = c.height = n;
+    const ctx = c.getContext("2d", { willReadFrequently: true });
+    ctx.drawImage(src, (vw - side) / 2, (vh - side) / 2, side, side, 0, 0, n, n);
+    const rgba = ctx.getImageData(0, 0, n, n).data, rgb = new Uint8Array(n * n * 3);
+    for (let i = 0, j = 0; i < rgba.length; i += 4, j += 3) { rgb[j] = rgba[i]; rgb[j + 1] = rgba[i + 1]; rgb[j + 2] = rgba[i + 2]; }
+    return rgb;
+  }
+  async function liveTick() {
+    if (!LIVE.stream) return;
+    const period = 1000 / (Number($("live-fps").value) || 5);
+    const next = () => { if (LIVE.stream) LIVE.timer = setTimeout(liveTick, period); };
+    if (LIVE.busy) { next(); return; }                        // une seule requête en vol : on saute l'image
+    if (S.status.state !== "running") { liveMsg("live_wait"); next(); return; }   // pas de simulation : on réessaie plus tard
+    const rgb = liveFrameRgb(); if (!rgb) { next(); return; }
+    LIVE.busy = true;
+    try {
+      const r = await fetch("/api/camera/live?w=" + LIVE.size + "&h=" + LIVE.size, { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: rgb });
+      if (r.status === 409) liveMsg("live_wait");
+      else if (!r.ok) liveMsg("live_err", r.status);
+      else { LIVE.sent++; liveCount(); if (LIVE.msg) liveMsg(null); }
+    } catch (_) { liveMsg("live_err", "réseau"); }
+    LIVE.busy = false; next();
+  }
+  $("live-src").addEventListener("change", () => { liveSaveCfg(); liveMsg(null); liveUi(); });
+  $("live-fps").addEventListener("change", liveSaveCfg);
+  $("live-start").addEventListener("click", liveStart);
+  $("live-stop").addEventListener("click", () => liveStop(null));
+  { let c = null; try { c = JSON.parse(localStorage.getItem(LIVE_KEY)); } catch (_) { /* ignoré */ }
+    if (c) { if (["npy", "screen", "webcam"].includes(c.src)) $("live-src").value = c.src; if (["1", "2", "5", "10"].includes(String(c.fps))) $("live-fps").value = String(c.fps); }
+    liveUi(); }   // jamais de capture automatique : le navigateur exige un clic
+
+  async function simulateElfs(elfs, name) {
     showTab("sim"); showError("");
-    await restoreOpts(progName(Object.values(elfs)[0] || "")); S.booted = {}; S.streak = {}; S.tBase = null;
+    await restoreOpts(name || progName(Object.values(elfs)[0] || ""), Object.keys(elfs)[0]); S.booted = {}; S.streak = {}; S.tBase = null;
     try {
       for (const [core, path] of Object.entries(elfs)) {
         $("sim-hint").textContent = TF("sim_loading", path.split(/[\\/]/).pop(), coreLabel(core));
@@ -971,16 +1102,17 @@
   }
   function renderMine() {
     const list = $("mine-list"); clear(list);
+    renderLinked();
     if (!MINE) return;
     if (!MINE.length) { list.appendChild(el("p", { class: "muted" }, T("mine_none"))); return; }
     MINE.forEach((x) => {
       const card = el("div", { class: "card ex" });
       card.appendChild(el("h3", {}, x.name));
-      card.appendChild(el("span", { class: "badge " + (x.origin === "compiled" ? "v-PASS" : "v-SKIP") }, x.origin === "compiled" ? T("mine_compiled") : T("mine_imported")));
+      card.appendChild(el("span", { class: "badge " + (x.origin === "compiled" ? "v-PASS" : "v-SKIP") }, x.origin === "compiled" ? T("mine_compiled") : x.origin === "linked" ? T("mine_linked") : T("mine_imported")));
       card.appendChild(el("p", { class: "muted" }, T("ex_cores") + " : " + (x.core_guess ? coreLabel(x.core_guess) : "?") + " · " + new Date(x.mtime * 1000).toLocaleString(LOCALE[LANG])));
       const core = x.core_guess || (execCores()[0] || {}).id;
       const row = el("div", { class: "inline" });
-      actionButtons(row, { [core]: x.elf });
+      actionButtons(row, { [core]: x.elf }, x.name);
       if (x.has_source) {
         const e = el("button", { type: "button" }, T("mine_edit"));
         e.addEventListener("click", () => editProgram(x, core)); row.appendChild(e);
@@ -1004,22 +1136,88 @@
     try { await api("/api/programs/" + encodeURIComponent(x.name), { method: "DELETE" }); MINE = null; loadMine(); }
     catch (e) { $("mine-msg").textContent = e.message; }
   }
+  // ---------- Importer : parcours en 3 étapes ----------
+  const IMP = { name: null, elf: null, core: null };
+  const JSONH = { "Content-Type": "application/json" };
+  const stemOf = (path) => String(path).split(/[\/]/).pop().replace(/\.[^.]+$/, "");
+  async function selectProgram(name, elf, core) {
+    IMP.name = name; IMP.elf = elf; IMP.core = core || (execCores()[0] || {}).id;
+    await renderStep2();
+  }
+  async function renderStep2() {
+    const pg = $("st2-prog"), pr = $("st2-preset"), go = $("st3-go");
+    if (!IMP.name) { pg.textContent = T("st2_nopick"); clear(pr); go.disabled = true; return; }
+    let p = null; try { p = await api(presetUrl(IMP.name)); } catch (_) { /* 404 : programme hors build/uploads */ }
+    if (p && p.core) IMP.core = p.core;
+    pg.textContent = TF("st2_pick", IMP.name, coreLabel(IMP.core || "?"));
+    pr.textContent = p && p.source === "project" ? T("preset_project") : p && p.source === "auto" ? T("preset_auto") : T("preset_none");
+    go.disabled = false;
+    S.simProg = IMP.name; S.simCore = IMP.core; await refreshLinked(IMP.name);   // le bouton « enregistrer dans le projet » dépend du programme choisi
+    if (!optsDirty) { const r = await fetchOpts(IMP.name); if (r && r.o) { await applyOpts(r.o); setOrigin(r.origin); } }   // aperçu dans les options avancées
+  }
+  $("st3-go").addEventListener("click", () => { if (IMP.elf) simulateElfs({ [IMP.core]: IMP.elf }, IMP.name); });
+  $("st2-adv").addEventListener("click", (e) => { e.preventDefault(); showTab("sim"); $("sim-adv").open = true; });
+  const httpMsg = (e, map) => (map && map[e.status]) || (T("err_http") + " : " + e.message);
   async function uploadElf(file) {
     const msg = $("imp-msg"); $("imp-result").hidden = true;
     if (!file) { msg.textContent = T("imp_need_elf"); return; }
     msg.textContent = TF("imp_uploading", file.name);
     try {
       const r = await api("/api/upload?name=" + encodeURIComponent(file.name), { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: file });
-      msg.textContent = ""; importResult(r.elf, r.core_guess || (execCores()[0] || {}).id);
-    } catch (e) { msg.textContent = T("err_http") + " : " + e.message; }
+      msg.textContent = ""; const core = r.core_guess || (execCores()[0] || {}).id;
+      importResult(r.elf, core); await selectProgram(r.name || stemOf(r.elf), r.elf, core);
+    } catch (e) { msg.textContent = httpMsg(e, { 422: T("up_422") }); }
+  }
+  async function handleFile(file) {
+    if (!file) return;
+    if (/\.c$/i.test(file.name)) {          // main.c : route vers la compilation existante
+      $("src-text").value = await file.text();
+      const n = file.name.replace(/\.c$/i, "").replace(/[^A-Za-z0-9_]/g, "_"); if (n) $("src-name").value = n;
+      showTab("build"); $("btn-compile").click(); return;
+    }
+    if (/\.(elf|axf|out)$/i.test(file.name)) return uploadElf(file);
+    $("imp-msg").textContent = T("imp_bad_ext");
   }
   const drop = $("drop");
   drop.addEventListener("click", () => $("elf-file").click());
   drop.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); $("elf-file").click(); } });
   drop.addEventListener("dragover", (e) => { e.preventDefault(); drop.classList.add("over"); });
   drop.addEventListener("dragleave", () => drop.classList.remove("over"));
-  drop.addEventListener("drop", (e) => { e.preventDefault(); drop.classList.remove("over"); uploadElf(e.dataTransfer.files[0]); });
-  $("elf-file").addEventListener("change", (e) => uploadElf(e.target.files[0]));
+  drop.addEventListener("drop", (e) => { e.preventDefault(); drop.classList.remove("over"); handleFile(e.dataTransfer.files[0]); });
+  $("elf-file").addEventListener("change", (e) => { handleFile(e.target.files[0]); e.target.value = ""; });
+  // lier un fichier / dossier du projet de l'ami
+  $("link-btn").addEventListener("click", async () => {
+    const msg = $("imp-msg"), path = $("link-path").value.trim(), name = $("link-name").value.trim();
+    if (!path) { msg.textContent = T("link_need"); return; }
+    const body = { path }; if (name) body.name = name;
+    try {
+      const r = await api("/api/links", { method: "POST", headers: JSONH, body: JSON.stringify(body) });
+      msg.textContent = TF("link_ok", r.name || name || path);
+      MINE = null; await loadMine();
+      const x = (MINE || []).find((m) => m.name === (r.name || name)); if (x) await selectProgram(x.name, x.elf || x.link_path, x.core_guess);
+    } catch (e) { msg.textContent = httpMsg(e, { 404: T("link_404"), 422: T("link_422"), 409: T("link_409") }); }
+  });
+  function renderLinked() {
+    const box = $("linked-list"); clear(box);
+    const L = (MINE || []).filter((x) => x.origin === "linked");
+    if (!L.length) { box.appendChild(el("p", { class: "muted" }, T("linked_none"))); return; }
+    L.forEach((x) => {
+      const card = el("div", { class: "card ex linked-card" });
+      card.appendChild(el("h3", {}, x.name));
+      if (x.exists === false) card.appendChild(el("span", { class: "badge missing" }, T("linked_missing")));
+      card.appendChild(el("p", { class: "path", title: x.link_path }, x.link_path || ""));
+      if (x.mtime && x.exists !== false) card.appendChild(el("p", { class: "muted" }, T("linked_built") + " : " + new Date(x.mtime * 1000).toLocaleString(LOCALE[LANG])));
+      const row = el("div", { class: "inline" });
+      const c = el("button", { type: "button", class: "primary" }, T("linked_choose")); c.disabled = x.exists === false;
+      c.addEventListener("click", () => selectProgram(x.name, x.elf || x.link_path, x.core_guess));
+      const d = el("button", { type: "button" }, T("linked_unlink"));
+      d.addEventListener("click", async () => {
+        try { await api("/api/programs/" + encodeURIComponent(x.name), { method: "DELETE" }); if (IMP.name === x.name) { IMP.name = IMP.elf = null; renderStep2(); } MINE = null; loadMine(); }
+        catch (e) { $("imp-msg").textContent = e.message; }
+      });
+      row.appendChild(c); row.appendChild(d); card.appendChild(row); box.appendChild(card);
+    });
+  }
 
   // compilation d'un main.c
   $("src-file").addEventListener("change", async (e) => {

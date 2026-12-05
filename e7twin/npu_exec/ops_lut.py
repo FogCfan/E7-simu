@@ -49,10 +49,11 @@ def read_lut(ctx: OpContext, mem: Regions, ofm: FeatureMap) -> np.ndarray | None
     return np.frombuffer(bytes(shram[base:base + LUT_SLOT]), dtype=np.int8 if ofm.signed else np.uint8).astype(np.int64)
 
 
-def activate(ctx: OpContext, mem: Regions, ofm: FeatureMap, values: np.ndarray, lo: int, hi: int) -> np.ndarray:
+def activate(ctx: OpContext, mem: Regions, ofm: FeatureMap, values: np.ndarray, lo: int, hi: int,
+             inplace: bool = False) -> np.ndarray:
     """Valeurs de sortie (entiers, zp_ofm compris) → saturation, LUT éventuelle, bornes d'activation."""
     lut = read_lut(ctx, mem, ofm)
     if lut is not None:
         tmin, tmax = (-128, 127) if ofm.signed else (0, 255)
         values = lut[np.clip(values, tmin, tmax).astype(np.int64) - tmin]
-    return np.clip(values, lo, hi)
+    return np.clip(values, lo, hi, out=values if inplace and lut is None else None)

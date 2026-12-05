@@ -36,12 +36,23 @@ def kernel_params(ctx: OpContext) -> dict:
     }
 
 
-def rescale(acc: np.ndarray, scale: np.ndarray, shift: np.ndarray, rounding: int) -> np.ndarray:
-    """acc·échelle >> décalage avec l'arrondi demandé ; acc [..., C], échelle/décalage [C]."""
-    scale = scale.astype(np.int64)
-    shift = shift.astype(np.int64)
+def rescale(acc: np.ndarray, scale: np.ndarray, shift: np.ndarray, rounding: int,
+            inplace: bool = False) -> np.ndarray:
+    """acc·échelle >> décalage avec l'arrondi demandé ; acc [..., C], échelle/décalage [C].
+
+    `inplace` : acc (int64, possédé par l'appelant) sert de tampon, une seule passe par opération."""
+    scale = scale.astype(np.int64, copy=False)
+    shift = shift.astype(np.int64, copy=False)
     # acc (≤ 2^40) · échelle (< 2^32) peut dépasser int64 : on bascule alors sur des entiers Python.
-    big = int(np.abs(acc).max(initial=0)) * int(scale.max(initial=0)) >= (1 << 62)
+    amax = max(abs(int(acc.max(initial=0))), abs(int(acc.min(initial=0)))) if acc.size else 0
+    big = amax * int(scale.max(initial=0)) >= (1 << 62)
+    if (inplace and not big and rounding in (ROUND_NATURAL, ROUND_TRUNCATE) and acc.dtype == np.int64
+            and acc.flags.writeable):
+        acc *= scale
+        if rounding == ROUND_NATURAL:
+            acc += np.where(shift > 0, np.int64(1) << np.maximum(shift - 1, 0), 0)
+        acc >>= shift
+        return acc
     a = acc.astype(object) if big else acc
     s = scale.astype(object) if big else scale
     prod = a * s
@@ -87,11 +98,16 @@ def read_scales(ctx: OpContext, mem: Regions, channels: int):
 UPSCALE_NEAREST = 1                                  # NPU_SET_IFM_UPSCALE : 0 NONE, 1 NEAREST, 2 TRANSPOSE
 
 
+F32_EXACT = 1 << 24                                  # entiers exacts en float32 (toute somme partielle < 2^24)
+
+
 def read_padded_ifm(ctx: OpContext, ifm: FeatureMap, mem: Regions, need_h: int, need_w: int, depth: int,
-                    fill: float) -> np.ndarray:
+                    fill: float, l1: int | None = None) -> np.ndarray:
     """IFM [need_h, need_w, depth] float64, zero-point retiré, bordure `fill`.
 
-    La taille réelle se déduit du remplissage (le matériel n'a pas de registre de taille d'IFM)."""
+    La taille réelle se déduit du remplissage (le matériel n'a pas de registre de taille d'IFM).
+    `l1` (max sur les canaux de sortie de Σ|poids|) autorise float32 : |acc| ≤ max|x|·l1 < 2^24, donc toute
+    somme partielle de produits entiers est exacte, dans n'importe quel ordre de sommation."""
     pt, pl = ctx.p("SET_IFM_PAD_TOP"), ctx.p("SET_IFM_PAD_LEFT")
     pb, pr = ctx.p("SET_IFM_PAD_BOTTOM"), ctx.p("SET_IFM_PAD_RIGHT")
     ih, iw = max(need_h - pt - pb, 1), max(need_w - pl - pr, 1)
@@ -100,15 +116,24 @@ def read_padded_ifm(ctx: OpContext, ifm: FeatureMap, mem: Regions, need_h: int, 
         # Rééchantillonnage ×2 au plus proche (Resize nearest de Vela) : l'IFM en mémoire est la petite carte,
         # chaque élément est lu pour 2×2 positions de la grille agrandie, sur laquelle s'appliquent noyau et
         # remplissage (Vela : resampling_mode.NEAREST, ifm_upscale).
-        x = ifm.read(mem, (ih + 1) // 2, (iw + 1) // 2, depth) - ifm.zero_point
+        x = ifm.read(mem, (ih + 1) // 2, (iw + 1) // 2, depth, np.int16)
         x = np.repeat(np.repeat(x, 2, axis=0), 2, axis=1)[:ih, :iw, :]
     elif up:
         raise NotImplementedError(f"IFM_UPSCALE={up} (TRANSPOSE : convolution transposée)")
     else:
-        x = ifm.read(mem, ih, iw, depth) - ifm.zero_point
-    xp = np.full((need_h, need_w, depth), fill, dtype=np.float64)
+        x = ifm.read(mem, ih, iw, depth, np.int16)
+    zp = ifm.zero_point
+    dt = np.float64
+    if l1 is not None and x.size:
+        xmax = max(abs(int(x.max()) - zp), abs(int(x.min()) - zp))
+        if xmax * l1 < F32_EXACT:
+            dt = np.float32
     rh, rw = min(ih, need_h - pt), min(iw, need_w - pl)
-    xp[pt:pt + rh, pl:pl + rw, :] = x[:rh, :rw, :]
+    if (pt, pl, rh, rw) == (0, 0, need_h, need_w):
+        xp = np.empty((need_h, need_w, depth), dtype=dt)
+    else:
+        xp = np.full((need_h, need_w, depth), fill, dtype=dt)
+    np.subtract(x[:rh, :rw, :], dt(zp), out=xp[pt:pt + rh, pl:pl + rw, :])
     return xp
 
 
@@ -123,11 +148,38 @@ def clamp_bounds(ctx: OpContext, ofm: FeatureMap) -> tuple[int, int]:
 
 
 def finish(ctx: OpContext, ofm: FeatureMap, mem: Regions, acc: np.ndarray, scale, shift, rounding: int,
-           shape: tuple[int, int, int]) -> None:
-    """Remise à l'échelle, zero-point OFM, saturation, écriture. acc : [H·W, C] entiers."""
-    out = rescale(acc, scale, shift, rounding) + ofm.zero_point
+           shape: tuple[int, int, int], inplace: bool = False) -> None:
+    """Remise à l'échelle, zero-point OFM, saturation, écriture. acc : [H·W, C] entiers.
+
+    `inplace` : acc (int64) appartient à l'appelant et peut être écrasé."""
+    out = rescale(acc, scale, shift, rounding, inplace)
+    if out is acc:
+        out += ofm.zero_point
+    else:
+        out = out + ofm.zero_point
     lo, hi = clamp_bounds(ctx, ofm)
-    ofm.write(mem, activate(ctx, mem, ofm, out, lo, hi).reshape(shape))
+    ofm.write(mem, activate(ctx, mem, ofm, out, lo, hi, inplace=True).reshape(shape))
+
+
+_WPREP: dict = {}
+
+
+def prep_weights(w: np.ndarray, dt, depthwise: bool):
+    """(l1, taps) : l1 = max_oc Σ|poids| ; taps[ky][kx] contigus dans le type de calcul (cache par tableau de poids)."""
+    e = _WPREP.get(id(w))
+    if e is None or e[0] is not w:
+        if len(_WPREP) > 512:
+            _WPREP.clear()
+        e = _WPREP[id(w)] = [w, int(np.abs(w).reshape(w.shape[0], -1).sum(axis=1).max(initial=0)), {}]
+    key = (dt, depthwise)
+    if key not in e[2]:
+        if depthwise:
+            e[2][key] = [[np.ascontiguousarray(w[:, ky, kx, 0]).astype(dt) for kx in range(w.shape[2])]
+                         for ky in range(w.shape[1])]
+        else:
+            e[2][key] = [[np.ascontiguousarray(w[:, ky, kx, :].T).astype(dt) for kx in range(w.shape[2])]
+                         for ky in range(w.shape[1])]
+    return e[1], e[2][key]
 
 
 def load_weights(ctx: OpContext, mem: Regions, macs_per_cc: int, wcache: dict | None, oc: int, ic: int,
@@ -164,15 +216,21 @@ def run_conv(ctx: OpContext, mem: Regions, macs_per_cc: int, wcache: dict | None
     bias, scale, shift, rounding = read_scales(ctx, mem, oc)
 
     need_h, need_w = (oh - 1) * sy + (kh - 1) * dy + 1, (ow - 1) * sx + (kw - 1) * dx + 1
-    xp = read_padded_ifm(ctx, ifm, mem, need_h, need_w, ic, 0.0)
+    l1, _ = prep_weights(w, np.float64, False)
+    xp = read_padded_ifm(ctx, ifm, mem, need_h, need_w, ic, 0.0, l1)
 
-    # --- accumulation exacte (|acc| < 2^53 : le produit float64 est exact pour des int8)
-    wf = w.astype(np.float64)
-    acc = np.zeros((oh * ow, oc), dtype=np.float64)
+    # --- accumulation exacte : float32 si max|x|·Σ|w| < 2^24, sinon float64 (|acc| < 2^53) ; sommes d'entiers
+    _, taps = prep_weights(w, xp.dtype.type, False)
+    acc = None
     for ky in range(kh):
         for kx in range(kw):
             patch = xp[ky * dy: ky * dy + (oh - 1) * sy + 1: sy, kx * dx: kx * dx + (ow - 1) * sx + 1: sx, :]
-            acc += patch.reshape(oh * ow, ic) @ wf[:, ky, kx, :].T
-    acc = np.rint(acc).astype(np.int64) + bias[None, :]
+            part = patch.reshape(oh * ow, ic) @ taps[ky][kx]
+            if acc is None:
+                acc = part
+            else:
+                acc += part
+    acc = acc.astype(np.int64)
+    acc += bias[None, :]
 
-    finish(ctx, ofm, mem, acc, scale, shift, rounding, (oh, ow, oc))
+    finish(ctx, ofm, mem, acc, scale, shift, rounding, (oh, ow, oc), inplace=True)

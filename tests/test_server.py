@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+import json
 import pytest
 from fastapi.testclient import TestClient
 
@@ -679,6 +680,36 @@ def test_load_options_present_vs_omitted(optsrv):
     assert optsrv.src.last[2] == {"console_uart": "uart2"}
 
 
+def test_simopts_persist_default_and_delete(optsrv, tmp_path):
+    up = tmp_path / "up"
+    up.mkdir(exist_ok=True)
+    (up / "prog.elf").write_bytes(b"\x7fELF")
+    optsrv.post("/api/camera?name=photo.npy", content=_npy_bytes())
+    assert optsrv.get("/api/programs/prog/simopts").json() == {}
+    assert optsrv.get("/api/programs/nope/simopts").status_code == 404
+    assert optsrv.put("/api/programs/nope/simopts", json={}).status_code == 404
+    assert optsrv.get("/api/programs/..x/simopts").status_code in (400, 404)
+    body = {"se_mock": True, "uart_tx_bypass": "uart_send", "console_uart": "uart2",
+            "stub_fn": "white_balance", "camera_image": "photo"}
+    assert optsrv.put("/api/programs/prog/simopts", json=body).json() == body
+    assert optsrv.get("/api/programs/prog/simopts").json() == body
+    assert (up / "prog.simopts.json").is_file()
+    # chargement sans option : options mémorisées appliquées
+    assert optsrv.post("/api/sim/load", json={"core": "m55_hp", "path": str(up / "prog.elf")}).status_code == 200
+    o = optsrv.src.last[2]
+    assert o["se_mock"] is True and o["uart_tx_bypass"] == "uart_send" and o["stub_fn"] == "white_balance"
+    assert o["camera_image"].replace("\\", "/").endswith("camera/photo.npy")
+    # une option explicite désactive le défaut
+    optsrv.post("/api/sim/load", json={"core": "m55_hp", "path": str(up / "prog.elf"), "se_mock": False})
+    assert optsrv.src.last[2] == {"se_mock": False}
+    # autre programme : rien d'appliqué
+    optsrv.post("/api/sim/load", json={"core": "m55_hp", "path": "x.elf"})
+    assert not optsrv.src.last[2]
+    # suppression
+    assert optsrv.delete("/api/programs/prog").status_code == 200
+    assert not (up / "prog.simopts.json").exists()
+
+
 def test_camera_list(optsrv):
     assert optsrv.get("/api/camera").json() == []
     optsrv.post("/api/camera?name=b.npy", content=_npy_bytes((4, 6)))
@@ -700,3 +731,220 @@ def test_camera_name_sanitized(optsrv):
     r = optsrv.post("/api/camera?name=..%5C..%5Cevil%20x.npy", content=_npy_bytes())
     assert r.status_code == 200
     assert ".." not in r.json()["name"] and "/" not in r.json()["name"]
+
+
+# ---- caméra en direct
+class _CamSession:
+    def __init__(self):
+        self.frames = []
+
+    def set_camera_frame(self, w, h, data):
+        if len(data) != w * h:
+            raise ValueError("taille")
+        self.frames.append((w, h, data))
+
+
+def test_camera_live_ok_409_422(optsrv):
+    import numpy as np
+    from e7twin.camera import to_bayer_grbg
+    rgb = np.random.default_rng(1).integers(0, 256, (4, 6, 3), dtype=np.uint8)
+    # sans simulation chargée
+    assert optsrv.post("/api/camera/live?w=6&h=4", content=rgb.tobytes()).status_code == 409
+    sess = _CamSession()
+    optsrv.src.set_camera_frame = lambda w, h, d: sess.set_camera_frame(w, h, d)
+    r = optsrv.post("/api/camera/live?w=6&h=4", content=rgb.tobytes(),
+                    headers={"content-type": "application/octet-stream"})
+    assert r.status_code == 200 and r.json() == {"ok": True, "seq": 1}
+    w, h, data = sess.frames[0]
+    assert (w, h) == (6, 4) and data == to_bayer_grbg(rgb, mirror=True).tobytes()
+    assert optsrv.post("/api/camera/live?w=6&h=4", content=rgb.tobytes()).json()["seq"] == 2
+    assert optsrv.post("/api/camera/live?w=6&h=4", content=b"abc").status_code == 422
+    assert optsrv.post("/api/camera/live?w=5&h=4", content=b"\0" * 60).status_code == 422
+    assert optsrv.post("/api/camera/live?w=562&h=562", content=b"").status_code == 422
+
+
+def test_camera_live_simsource_without_session():
+    import pytest
+    from e7twin.simsource import SimSource
+    s = SimSource.__new__(SimSource)
+    import threading
+    s._lock = threading.RLock()
+    s._session = None
+    with pytest.raises(RuntimeError):
+        s.set_camera_frame(2, 2, b"\0" * 4)
+
+
+def test_camera_module_equals_script():
+    import importlib.util
+    from pathlib import Path
+    import numpy as np
+    from e7twin import camera
+    spec = importlib.util.spec_from_file_location("mkb", Path(__file__).resolve().parents[1] / "scripts" / "make_bayer_npy.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    rgb = np.random.default_rng(2).integers(0, 256, (8, 10, 3), dtype=np.uint8)
+    for m in (True, False):
+        assert mod.to_bayer_grbg(rgb, m).tobytes() == camera.to_bayer_grbg(rgb, m).tobytes()
+    assert mod.CAMERA_SIZE == 560
+    b = camera.to_bayer_grbg(rgb, False)
+    assert mod.mirror_bayer(b).tobytes() == camera.mirror_bayer(b).tobytes()
+
+
+# ---- programmes liés, e7twin.json, préréglage auto, image caméra (cycle 32)
+@pytest.fixture
+def lnk(tmp_path, monkeypatch):
+    from e7twin import server
+    monkeypatch.setattr(server, "UPLOAD_DIR", tmp_path / "up")
+    monkeypatch.setattr(server, "CAMERA_DIR", tmp_path / "up" / "camera")
+    monkeypatch.setitem(server.IMAGE_DIRS, "uploads", tmp_path / "up")
+    src = _RecSource(seed=7)
+    with TestClient(create_app(src, reports_dir=tmp_path / "rep")) as c:
+        c.src, c.tmp, c.server = src, tmp_path, server
+        yield c
+
+
+def _felf(p, mtime=None):
+    import os
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(b"\x7fELF" + b"\0" * 60)
+    if mtime:
+        os.utime(p, (mtime, mtime))
+    return p
+
+
+_ARM_ELF = bytes([0x7F, 0x45, 0x4C, 0x46, 1, 1, 1]) + bytes(11) + (40).to_bytes(2, "little") + bytes(40)
+
+
+def test_upload_axf_out(lnk):
+    for n in ("a.axf", "b.out", "c.elf"):
+        r = lnk.post(f"/api/upload?name={n}", content=_ARM_ELF)
+        assert r.status_code == 200 and r.json()["name"] == n[0]
+    assert (lnk.tmp / "up" / "a.elf").is_file()
+
+
+def test_link_file_dir_newest_and_errors(lnk):
+    fw = lnk.tmp / "fw"
+    _felf(fw / "build" / "old.axf", 1000)
+    _felf(fw / "build" / "deep" / "new.elf", 2000)
+    _felf(fw / ".git" / "ignored.elf", 3000)
+    _felf(fw / "node_modules" / "x.elf", 4000)
+    r = lnk.post("/api/links", json={"path": str(fw)})
+    assert r.status_code == 200, r.text
+    j = r.json()
+    assert j["name"] == "fw" and j["origin"] == "linked" and j["exists"] is True
+    assert j["elf"].replace("\\", "/").endswith("deep/new.elf") and j["mtime"] == 2000
+    # recalculé à chaque usage
+    _felf(fw / "build" / "old.axf", 5000)
+    p = next(x for x in lnk.get("/api/programs").json() if x["name"] == "fw")
+    assert p["elf"].endswith("old.axf") and p["link_path"] == str(fw.resolve()) or p["link_path"] == str(fw)
+    # fichier + nom par défaut + nom donné
+    one = _felf(lnk.tmp / "other" / "mobile.axf")
+    assert lnk.post("/api/links", json={"path": str(one)}).json()["name"] == "mobile"
+    assert lnk.post("/api/links", json={"path": str(one), "name": "m2"}).json()["name"] == "m2"
+    # erreurs
+    assert lnk.post("/api/links", json={"path": str(lnk.tmp / "nope")}).status_code == 404
+    bad = lnk.tmp / "bad.elf"
+    bad.write_bytes(b"nope")
+    assert lnk.post("/api/links", json={"path": str(bad)}).status_code == 422
+    (lnk.tmp / "empty").mkdir()
+    assert lnk.post("/api/links", json={"path": str(lnk.tmp / "empty")}).status_code == 422
+    two = _felf(lnk.tmp / "z" / "mobile.elf")
+    assert lnk.post("/api/links", json={"path": str(two)}).status_code == 409
+    assert lnk.post("/api/links", json={"path": str(one)}).status_code == 200  # même chemin : idempotent
+
+
+def test_link_delete_keeps_external_file(lnk):
+    ext = _felf(lnk.tmp / "ext" / "prog.axf")
+    lnk.post("/api/links", json={"path": str(ext)})
+    assert (lnk.tmp / "up" / "prog.link.json").is_file()
+    assert lnk.delete("/api/programs/prog").status_code == 200
+    assert ext.is_file() and not (lnk.tmp / "up" / "prog.link.json").exists()
+    assert all(p["name"] != "prog" for p in lnk.get("/api/programs").json())
+
+
+def test_link_missing_target_listed(lnk):
+    ext = _felf(lnk.tmp / "ext" / "gone.elf")
+    lnk.post("/api/links", json={"path": str(ext)})
+    ext.unlink()
+    p = next(x for x in lnk.get("/api/programs").json() if x["name"] == "gone")
+    assert p["exists"] is False and p["origin"] == "linked"
+
+
+def test_project_json_search_stops_at_git(lnk):
+    s = lnk.server
+    root = lnk.tmp / "repo"
+    (root / ".git").mkdir(parents=True)
+    elf = _felf(root / "a" / "b" / "build" / "x.elf")
+    (lnk.tmp / "e7twin.json").write_text("{}")          # au-dessus du .git : ignoré
+    assert s._find_project_json(elf) is None
+    (root / "e7twin.json").write_text("{}")
+    assert s._find_project_json(elf) == root / "e7twin.json"
+
+
+def test_priority_saved_over_project_over_auto(lnk):
+    s = lnk.server
+    root = lnk.tmp / "repo"
+    (root / ".git").mkdir(parents=True)
+    elf = _felf(root / "build" / "fw.axf")
+    (lnk.tmp / "up" / "camera").mkdir(parents=True)
+    (lnk.tmp / "up" / "camera" / "photo.npy").write_bytes(b"x")
+    (root / "cam.npy").write_bytes(b"\x93NUMPYproj")
+    lnk.post("/api/links", json={"path": str(elf)})
+    assert lnk.get("/api/programs/fw/preset").json()["source"] is None
+    s._auto_cache[str(elf)] = (elf.stat().st_mtime, True)   # simule la signature AIDGE
+    pr = lnk.get("/api/programs/fw/preset").json()
+    assert pr["source"] == "auto" and pr["options"]["stub_fn"] == "white_balance" and pr["options"]["camera_image"] == "photo"
+    lnk.post("/api/sim/load", json={"core": "m55_hp", "path": str(elf)})
+    assert lnk.src.last[2]["uart_tx_bypass"] == "uart_send" and lnk.src.last[2]["camera_image"].endswith("photo.npy")
+    # e7twin.json passe devant l'auto
+    (root / "e7twin.json").write_text(json.dumps({"core": "m55_he", "options": {
+        "console_uart": "uart3", "stub_fn": "foo", "camera_image": "cam.npy"}}))
+    pr = lnk.get("/api/programs/fw/preset").json()
+    assert pr["source"] == "project" and pr["core"] == "m55_he" and pr["path"].endswith("e7twin.json")
+    lnk.post("/api/sim/load", json={"core": "m55_he", "path": str(elf)})
+    o = lnk.src.last[2]
+    assert o["console_uart"] == "uart3" and o["stub_fn"] == "foo" and o["se_mock"] is True
+    assert o["camera_image"].replace("\\", "/").endswith("camera/fw__cam.npy")
+    assert (lnk.tmp / "up" / "camera" / "fw__cam.npy").read_bytes() == b"\x93NUMPYproj"
+    # simopts enregistrés devant le projet
+    assert lnk.put("/api/programs/fw/simopts", json={"console_uart": "uart9"}).status_code == 200
+    lnk.post("/api/sim/load", json={"core": "m55_he", "path": str(elf)})
+    o = lnk.src.last[2]
+    assert o["console_uart"] == "uart9" and o["stub_fn"] == "foo"
+    # option explicite : aucun défaut
+    lnk.post("/api/sim/load", json={"core": "m55_he", "path": str(elf), "se_mock": False})
+    assert lnk.src.last[2] == {"se_mock": False}
+
+
+def test_preset_save_linked_only_and_merge(lnk):
+    root = lnk.tmp / "repo"
+    (root / ".git").mkdir(parents=True)
+    elf = _felf(root / "build" / "fw.elf")
+    lnk.post("/api/upload?name=imp.elf", content=_ARM_ELF)
+    assert lnk.post("/api/programs/imp/preset/save", json={"core": "m55_hp"}).status_code == 409
+    lnk.post("/api/links", json={"path": str(elf)})
+    (root / "e7twin.json").write_text(json.dumps({"note": 1, "options": {"stub_fn": "keep", "console_uart": "old"}}))
+    lnk.put("/api/programs/fw/simopts", json={"console_uart": "uart2", "se_mock": True})
+    r = lnk.post("/api/programs/fw/preset/save", json={"core": "m55_hp"})
+    assert r.status_code == 200 and r.json()["path"] == str(root / "e7twin.json")
+    d = json.loads((root / "e7twin.json").read_text())
+    assert d == {"note": 1, "core": "m55_hp", "options": {"stub_fn": "keep", "console_uart": "uart2", "se_mock": True}}
+    # sans e7twin.json : créé à la racine du .git
+    (root / "e7twin.json").unlink()
+    assert lnk.post("/api/programs/fw/preset/save", json={}).status_code == 200
+    assert (root / "e7twin.json").is_file()
+
+
+def test_camera_image_route(lnk):
+    import numpy as np
+    from e7twin.camera import to_bayer_grbg
+    rgb = np.random.default_rng(3).integers(0, 256, (4, 6, 3), dtype=np.uint8)
+    r = lnk.post("/api/camera/image?name=sn%20ap.npy&w=6&h=4", content=rgb.tobytes())
+    assert r.status_code == 200, r.text
+    j = r.json()
+    assert (j["name"], j["width"], j["height"]) == ("sn_ap", 6, 4)
+    a = np.load(lnk.tmp / "up" / "camera" / "sn_ap.npy")
+    assert a.dtype == np.uint8 and np.array_equal(a, to_bayer_grbg(rgb, mirror=True))
+    assert lnk.post("/api/camera/image?name=x&w=6&h=4", content=b"abc").status_code == 422
+    assert lnk.post("/api/camera/image?name=x&w=7&h=4", content=b"\0" * 84).status_code == 422
+    assert any(c["name"] == "sn_ap" for c in lnk.get("/api/camera").json())

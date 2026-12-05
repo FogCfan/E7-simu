@@ -321,7 +321,10 @@ def _root() -> str:
 
 
 def _env() -> dict:
-    return {**os.environ, "PYTHONPATH": _root()}
+    # BLAS sur un seul fil : mesuré 0,080 s/image contre 0,083-0,086 s avec 2-4 fils, et le worker ne vole plus
+    # de cœur au processus Renode (variable déjà posée par l'utilisateur : respectée).
+    threads = {k: "1" for k in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS")}
+    return {**threads, **os.environ, "PYTHONPATH": _root()}
 
 
 if __name__ == "__main__":

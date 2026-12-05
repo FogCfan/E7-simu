@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import os
 import collections
 import re
 import sys
@@ -16,7 +17,10 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+import numpy as np
+
 from . import board as board_mod
+from .camera import CAMERA_SIZE, to_bayer_grbg
 
 
 class _NoCacheStatic(StaticFiles):
@@ -62,6 +66,26 @@ class SpeedBody(BaseModel):
     accelerated: bool
 
 
+_SIMOPT_KEYS = ("se_mock", "uart_tx_bypass", "console_uart", "stub_fn", "camera_image")
+
+
+class SimOptsBody(BaseModel):
+    se_mock: bool | None = None
+    uart_tx_bypass: str | None = None
+    console_uart: str | None = None
+    stub_fn: str | None = None
+    camera_image: str | None = None
+
+
+class LinkBody(BaseModel):
+    path: str
+    name: str | None = None
+
+
+class PresetSaveBody(BaseModel):
+    core: str | None = None
+
+
 class LoadBody(BaseModel):
     core: str
     path: str
@@ -94,6 +118,149 @@ def _under(path: str, base: Path) -> Path:
 
 def _shown(p: Path) -> str:
     return p.relative_to(ROOT).as_posix() if p.is_relative_to(ROOT) else str(p)
+
+
+# ---- programmes liés, réglages de projet (e7twin.json), préréglage auto (cycle 32)
+ELF_EXTS = (".elf", ".axf", ".out")
+_SKIP_DIRS = {".git", "node_modules", ".venv"}
+LINK_MAX_DEPTH = 6
+PROJECT_JSON = "e7twin.json"
+_AUTO_SYMS = ("white_balance", "uart_send")
+_auto_cache: dict[str, tuple[float, bool]] = {}
+
+
+def _is_elf_file(p: Path) -> bool:
+    try:
+        with p.open("rb") as f:
+            return f.read(4) == b"ELF"
+    except OSError:
+        return False
+
+
+def _newest_elf(d: Path) -> Path | None:
+    """ELF (.elf/.axf/.out) le plus récent sous `d`, profondeur <= 6, sans .git / node_modules / .venv."""
+    best: tuple[float, Path] | None = None
+    base = len(d.parts)
+    for root, dirs, files in os.walk(d):
+        dirs[:] = [x for x in dirs if x not in _SKIP_DIRS]
+        if len(Path(root).parts) - base >= LINK_MAX_DEPTH:
+            dirs[:] = []
+        for fn in files:
+            if fn.lower().endswith(ELF_EXTS):
+                fp = Path(root) / fn
+                try:
+                    mt = fp.stat().st_mtime
+                except OSError:
+                    continue
+                if (best is None or mt > best[0]) and _is_elf_file(fp):
+                    best = (mt, fp)
+    return best[1] if best else None
+
+
+def _link_file(stem: str) -> Path:
+    return UPLOAD_DIR / f"{stem}.link.json"
+
+
+def _read_link(stem: str) -> dict | None:
+    try:
+        d = json.loads(_link_file(stem).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return d if isinstance(d, dict) and d.get("path") else None
+
+
+def _link_target(stem: str) -> Path | None:
+    """ELF courant d'un programme lié (recalculé à chaque appel), None si absent."""
+    d = _read_link(stem)
+    if d is None:
+        return None
+    p = Path(d["path"])
+    if d.get("kind") == "dir":
+        return _newest_elf(p) if p.is_dir() else None
+    return p if p.is_file() else None
+
+
+def _link_stems() -> list[str]:
+    if not UPLOAD_DIR.is_dir():
+        return []
+    return sorted(p.name[: -len(".link.json")] for p in UPLOAD_DIR.glob("*.link.json"))
+
+
+def _find_project_json(elf: Path) -> Path | None:
+    """`e7twin.json` dans le dossier de l'ELF puis ses parents, jusqu'au dossier contenant `.git` inclus (6 niveaux max)."""
+    d = elf.parent
+    for _ in range(LINK_MAX_DEPTH + 1):
+        if (d / PROJECT_JSON).is_file():
+            return d / PROJECT_JSON
+        if (d / ".git").exists() or d.parent == d:
+            return None
+        d = d.parent
+    return None
+
+
+def _project_root(elf: Path) -> Path:
+    d = elf.parent
+    for _ in range(LINK_MAX_DEPTH + 1):
+        if (d / ".git").exists():
+            return d
+        if d.parent == d:
+            break
+        d = d.parent
+    return elf.parent
+
+
+def _read_project(elf: Path) -> tuple[Path, dict] | None:
+    pj = _find_project_json(elf)
+    if pj is None:
+        return None
+    try:
+        d = json.loads(pj.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return (pj, d) if isinstance(d, dict) else None
+
+
+def _is_aidge_camera_fw(elf: Path) -> bool:
+    """Table des symboles contenant `white_balance` et `uart_send` (firmware caméra AIDGE) ; cache (chemin, mtime)."""
+    try:
+        mt = elf.stat().st_mtime
+    except OSError:
+        return False
+    hit = _auto_cache.get(str(elf))
+    if hit and hit[0] == mt:
+        return hit[1]
+    ok = False
+    try:
+        from elftools.elf.elffile import ELFFile
+        with elf.open("rb") as f:
+            sec = ELFFile(f).get_section_by_name(".symtab")
+            if sec is not None:
+                names = {s.name for s in sec.iter_symbols()}
+                ok = all(n in names for n in _AUTO_SYMS)
+    except Exception:
+        ok = False
+    _auto_cache[str(elf)] = (mt, ok)
+    return ok
+
+
+def _auto_preset(elf: Path) -> dict:
+    if not _is_aidge_camera_fw(elf):
+        return {}
+    o = {"se_mock": True, "uart_tx_bypass": "uart_send", "console_uart": "uart2", "stub_fn": "white_balance"}
+    if (CAMERA_DIR / "photo.npy").is_file():
+        o["camera_image"] = "photo"
+    return o
+
+
+def _project_options(pj: Path, data: dict) -> dict:
+    o = data.get("options")
+    o = {k: o[k] for k in _SIMOPT_KEYS if isinstance(o, dict) and k in o}
+    ci = o.get("camera_image")
+    if ci:
+        cp = Path(ci) if Path(ci).is_absolute() else pj.parent / ci
+        if not cp.is_file():
+            o.pop("camera_image")
+    return o
 
 
 def _cores_of(s: str) -> list[str]:
@@ -250,6 +417,11 @@ def _resolve_image(image: str) -> Path:
     parts = image.split("/")
     if len(parts) > 2 or not all(_IMAGE_RE.match(x) and not x.startswith(".") for x in parts):
         raise HTTPException(400, "nom d'image invalide")
+    if len(parts) == 2 and parts[0] == "uploads" and _read_link(parts[1]) is not None:
+        tgt = _link_target(parts[1])
+        if tgt is None:
+            raise HTTPException(404, f"programme lié introuvable sur le disque : {parts[1]!r}")
+        return tgt
     if len(parts) == 2:
         if parts[0] not in IMAGE_DIRS:
             raise HTTPException(404, f"dossier inconnu : {parts[0]!r} (connus : {sorted(IMAGE_DIRS)})")
@@ -368,6 +540,8 @@ def create_app(source: MetricsSource, reports_dir: Path | None = None) -> FastAP
 
     def _prog_elf(stem: str) -> Path | None:
         """ELF d'un programme : `<stem>.elf` (importé) sinon l'ELF compilé sous `<stem>/out/`."""
+        if _read_link(stem) is not None:
+            return _link_target(stem)
         top = UPLOAD_DIR / f"{stem}.elf"
         if top.is_file():
             return top
@@ -401,17 +575,108 @@ def create_app(source: MetricsSource, reports_dir: Path | None = None) -> FastAP
     def list_programs() -> list[dict]:
         if not UPLOAD_DIR.is_dir():
             return []
-        stems = {p.stem for p in UPLOAD_DIR.glob("*.elf")} | {p.stem for p in UPLOAD_DIR.glob("*.c")}
+        links = set(_link_stems())
+        stems = {p.stem for p in UPLOAD_DIR.glob("*.elf")} | {p.stem for p in UPLOAD_DIR.glob("*.c")} | links
         out = []
         for stem in stems:
+            if not _IMAGE_RE.match(stem):
+                continue
+            if stem in links:
+                out.append(_link_entry(stem))
+                continue
             elf = _prog_elf(stem)
-            if elf is None or not _IMAGE_RE.match(stem):
+            if elf is None:
                 continue  # source sans ELF (compilation échouée) : non exposé
             has_src = (UPLOAD_DIR / f"{stem}.c").is_file()
             out.append({"id": f"uploads/{stem}", "name": stem, "elf": _shown(elf),
                         "core_guess": _core_cached(elf), "origin": "compiled" if has_src else "imported",
                         "has_source": has_src, "mtime": elf.stat().st_mtime})
         return sorted(out, key=lambda d: d["mtime"], reverse=True)
+
+    def _link_entry(stem: str) -> dict:
+        d = _read_link(stem) or {}
+        elf = _link_target(stem)
+        return {"id": f"uploads/{stem}", "name": stem, "elf": _shown(elf) if elf else d.get("path"),
+                "core_guess": _core_cached(elf) if elf else None, "origin": "linked",
+                "has_source": False, "mtime": elf.stat().st_mtime if elf else 0.0,
+                "link_path": d.get("path"), "exists": elf is not None}
+
+    @app.post("/api/links")
+    def create_link(body: LinkBody) -> dict:
+        lp = Path(body.path)
+        if not lp.is_absolute():
+            raise HTTPException(422, "chemin absolu attendu")
+        if not lp.exists():
+            raise HTTPException(404, f"chemin introuvable : {body.path!r}")
+        if lp.is_dir():
+            kind, elf = "dir", _newest_elf(lp)
+            default = lp.name
+        else:
+            kind, elf = "file", (lp if lp.suffix.lower() in ELF_EXTS and _is_elf_file(lp) else None)
+            default = lp.stem
+        if elf is None:
+            raise HTTPException(422, "aucun fichier ELF (.elf/.axf/.out) trouvé" if kind == "dir"
+                                else "fichier .elf/.axf/.out au format ELF attendu")
+        name = re.sub(r"[^A-Za-z0-9_.-]", "_", body.name or default).strip("._") or _anon_name()
+        lp = lp.resolve()
+        existing = _read_link(name)
+        if (existing is not None and Path(existing["path"]) != lp) or (
+                existing is None and any((UPLOAD_DIR / f"{name}{s}").exists() for s in (".elf", ".c"))):
+            raise HTTPException(409, f"le nom {name!r} est déjà pris")
+        UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+        _link_file(name).write_text(json.dumps({"path": str(lp), "kind": kind}, indent=2), encoding="utf-8")
+        return _link_entry(name)
+
+    def _preset(stem: str) -> dict:
+        elf = _prog_elf(stem)
+        if elf is None:
+            raise HTTPException(404, f"programme inconnu : {stem!r}")
+        proj = _read_project(elf)
+        if proj is not None:
+            pj, d = proj
+            core = d.get("core") if d.get("core") in ("m55_hp", "m55_he") else None
+            return {"source": "project", "path": str(pj), "core": core, "options": _project_options(pj, d)}
+        auto = _auto_preset(elf)
+        if auto:
+            return {"source": "auto", "path": None, "core": "m55_hp", "options": auto}
+        return {"source": None, "path": None, "core": None, "options": {}}
+
+    @app.get("/api/programs/{name}/preset")
+    def get_preset(name: str) -> dict:
+        return _preset(_prog_stem(name))
+
+    @app.post("/api/programs/{name}/preset/save")
+    def save_preset(name: str, body: PresetSaveBody) -> dict:
+        import shutil
+        stem = _prog_stem(name)
+        if _read_link(stem) is None:
+            raise HTTPException(409, f"{name!r} n'est pas un programme lié")
+        elf = _link_target(stem)
+        if elf is None:
+            raise HTTPException(404, f"fichier lié introuvable : {name!r}")
+        if body.core not in (None, "m55_hp", "m55_he"):
+            raise HTTPException(422, f"cœur invalide : {body.core!r}")
+        found = _read_project(elf)
+        pj = found[0] if found else _project_root(elf) / PROJECT_JSON
+        data = dict(found[1]) if found else {}
+        opts = dict(data["options"]) if isinstance(data.get("options"), dict) else {}
+        saved = _saved_simopts(stem)
+        ci = saved.get("camera_image")
+        if ci:  # nom de build/uploads/camera/ -> copie à côté du json, chemin relatif
+            src = CAMERA_DIR / ci if (CAMERA_DIR / ci).is_file() else CAMERA_DIR / f"{ci}.npy"
+            if src.is_file():
+                dst = pj.parent / "e7twin_camera" / src.name
+                dst.parent.mkdir(exist_ok=True)
+                shutil.copyfile(src, dst)
+                saved["camera_image"] = f"e7twin_camera/{src.name}"
+            else:
+                saved.pop("camera_image")
+        opts.update(saved)
+        data["options"] = opts
+        if body.core:
+            data["core"] = body.core
+        pj.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        return {"path": str(pj)}
 
     @app.get("/api/programs/{name}/source")
     def program_source(name: str) -> Response:
@@ -420,10 +685,74 @@ def create_app(source: MetricsSource, reports_dir: Path | None = None) -> FastAP
             raise HTTPException(404, f"pas de source pour {name!r}")
         return Response(src.read_text(encoding="utf-8", errors="replace"), media_type="text/plain; charset=utf-8")
 
+    def _simopts_path(stem: str) -> Path:
+        return UPLOAD_DIR / f"{stem}.simopts.json"
+
+    def _saved_simopts(stem: str | None) -> dict:
+        if not stem:
+            return {}
+        p = _simopts_path(stem)
+        try:
+            d = json.loads(p.read_text(encoding="utf-8")) if p.is_file() else {}
+        except (OSError, ValueError):
+            return {}
+        return {k: d[k] for k in _SIMOPT_KEYS if isinstance(d, dict) and k in d}
+
+    def _program_of_path(lp: Path) -> str | None:
+        """Nom du programme de build/uploads/ auquel correspond ce chemin d'ELF, sinon None."""
+        try:
+            full = (ROOT / lp if not lp.is_absolute() else lp).resolve()
+        except OSError:
+            return None
+        for ls in _link_stems():  # programme lié : l'ELF courant du lien
+            tgt = _link_target(ls)
+            if tgt is not None and tgt.resolve() == full:
+                return ls
+        try:
+            rel = full.relative_to(UPLOAD_DIR.resolve())
+        except ValueError:
+            return None
+        parts = rel.parts
+        if len(parts) == 1 and full.suffix == ".elf":
+            return full.stem
+        if len(parts) >= 3 and parts[1] == "out" and full.suffix == ".elf":
+            return parts[0]
+        return None
+
+    @app.get("/api/programs/{name}/simopts")
+    def get_simopts(name: str) -> dict:
+        stem = _prog_stem(name)
+        if _prog_elf(stem) is None:
+            raise HTTPException(404, f"programme inconnu : {name!r}")
+        return _saved_simopts(stem)
+
+    @app.put("/api/programs/{name}/simopts")
+    def put_simopts(name: str, body: SimOptsBody) -> dict:
+        stem = _prog_stem(name)
+        if _prog_elf(stem) is None:
+            raise HTTPException(404, f"programme inconnu : {name!r}")
+        data = body.model_dump(exclude_unset=True)
+        ci = data.get("camera_image")
+        if ci and not _IMAGE_RE.match(ci) and not str(ci).startswith(("build/", "build\\")):
+            raise HTTPException(422, f"camera_image invalide : {ci!r}")
+        _simopts_path(stem).write_text(json.dumps(data, indent=2), encoding="utf-8")
+        return data
+
     @app.delete("/api/programs/{name}")
     def delete_program(name: str) -> dict:
         import shutil
         stem = _prog_stem(name)
+        if _read_link(stem) is not None:  # lien : seul le .link.json (et les simopts) disparaît, jamais le fichier externe
+            tgt = _link_target(stem)
+            try:
+                loaded = [Path(p).resolve() for p in (source.status().get("images") or {}).values()]
+            except Exception:
+                loaded = []
+            if tgt is not None and tgt.resolve() in loaded:
+                raise HTTPException(409, f"{stem!r} est chargé dans la simulation")
+            _link_file(stem).unlink(missing_ok=True)
+            _simopts_path(stem).unlink(missing_ok=True)
+            return {"ok": True}
         files = [UPLOAD_DIR / f"{stem}{s}" for s in (".elf", ".c", ".map")]
         workdir = UPLOAD_DIR / stem
         if not any(f.is_file() for f in files) and not workdir.is_dir():
@@ -438,7 +767,7 @@ def create_app(source: MetricsSource, reports_dir: Path | None = None) -> FastAP
         for p in loaded:
             if p == (root / f"{stem}.elf") or (root / stem) in p.parents:
                 raise HTTPException(409, f"{stem!r} est chargé dans la simulation")
-        for f in files:
+        for f in files + [_simopts_path(stem)]:
             f.unlink(missing_ok=True)
         if workdir.is_dir() and workdir.resolve().parent == root:
             shutil.rmtree(workdir, ignore_errors=True)
@@ -514,7 +843,10 @@ def create_app(source: MetricsSource, reports_dir: Path | None = None) -> FastAP
     @app.post("/api/upload")
     async def upload(request: Request, name: str = "") -> dict:
         stem = re.sub(r"[^A-Za-z0-9_.-]", "_", Path(name.replace("\\", "/")).name)
-        stem = stem[:-4] if stem.lower().endswith(".elf") else stem
+        for ext in ELF_EXTS:
+            if stem.lower().endswith(ext):
+                stem = stem[: -len(ext)]
+                break
         stem = stem.strip("._") or _anon_name()
         too_big = f"fichier trop gros (max {MAX_UPLOAD // (1024 * 1024)} Mo)"
         if int(request.headers.get("content-length") or 0) > MAX_UPLOAD:
@@ -665,15 +997,90 @@ def create_app(source: MetricsSource, reports_dir: Path | None = None) -> FastAP
         hub.publish(hub.status_msg())
         return source.status()
 
+    @app.post("/api/camera/image")
+    async def camera_image(request: Request, name: str = "", w: int = CAMERA_SIZE, h: int = CAMERA_SIZE) -> dict:
+        if not (2 <= w <= CAMERA_SIZE and 2 <= h <= CAMERA_SIZE and w % 2 == 0 and h % 2 == 0):
+            raise HTTPException(422, f"w/h invalides : pairs, entre 2 et {CAMERA_SIZE}")
+        stem = re.sub(r"[^A-Za-z0-9_.-]", "_", Path(name.replace("\\", "/")).name)
+        stem = stem[:-4] if stem.lower().endswith(".npy") else stem
+        stem = stem.strip("._") or _anon_name()
+        raw = await request.body()
+        if len(raw) != w * h * 3:
+            raise HTTPException(422, f"corps de {len(raw)} octets, attendu {w * h * 3} (w*h*3 RGB)")
+        bayer = to_bayer_grbg(np.frombuffer(raw, dtype=np.uint8).reshape(h, w, 3), mirror=True)
+        CAMERA_DIR.mkdir(parents=True, exist_ok=True)
+        path = CAMERA_DIR / f"{stem}.npy"
+        np.save(path, bayer)
+        return {"name": stem, "path": _shown(path), "width": w, "height": h}
+
+    _cam_seq = [0]
+
+    @app.post("/api/camera/live")
+    async def camera_live(request: Request, w: int = CAMERA_SIZE, h: int = CAMERA_SIZE) -> dict:
+        if not (2 <= w <= CAMERA_SIZE and 2 <= h <= CAMERA_SIZE and w % 2 == 0 and h % 2 == 0):
+            raise HTTPException(422, f"w/h invalides : pairs, entre 2 et {CAMERA_SIZE}")
+        raw = await request.body()
+        if len(raw) != w * h * 3:
+            raise HTTPException(422, f"corps de {len(raw)} octets, attendu {w * h * 3} (w*h*3 RGB)")
+        fn = getattr(source, "set_camera_frame", None)
+        if fn is None:
+            raise HTTPException(409, "aucune simulation chargée")
+        bayer = to_bayer_grbg(np.frombuffer(raw, dtype=np.uint8).reshape(h, w, 3), mirror=True)
+        try:
+            await run_in_threadpool(fn, w, h, bayer.tobytes())
+        except RuntimeError as e:
+            raise HTTPException(409, str(e)) from e
+        except ValueError as e:
+            raise HTTPException(422, str(e)) from e
+        _cam_seq[0] += 1
+        return {"ok": True, "seq": _cam_seq[0]}
+
+    def _layered_options(prog: str) -> dict:
+        """Options par défaut d'un programme : simopts enregistrés > e7twin.json > préréglage auto (par clé).
+        L'image caméra d'un e7twin.json est copiée dans build/uploads/camera/ (`<prog>__<fichier>`) et renvoyée par nom."""
+        import shutil
+        out: dict = {}
+        elf = _prog_elf(prog)
+        if elf is not None:
+            out.update(_auto_preset(elf))
+            proj = _read_project(elf)
+            if proj is not None:
+                pj, d = proj
+                po = _project_options(pj, d)
+                ci = po.get("camera_image")
+                if ci:
+                    cp = Path(ci) if Path(ci).is_absolute() else pj.parent / ci
+                    fname = re.sub(r"[^A-Za-z0-9_.-]", "_", f"{prog}__{cp.name}")
+                    CAMERA_DIR.mkdir(parents=True, exist_ok=True)
+                    dst = CAMERA_DIR / fname
+                    if not dst.is_file() or dst.stat().st_mtime < cp.stat().st_mtime:
+                        shutil.copyfile(cp, dst)
+                    po["camera_image"] = fname
+                out.update(po)
+        out.update(_saved_simopts(prog))
+        return out
+
     @app.post("/api/sim/load")
     def sim_load(body: LoadBody) -> dict:
         # Champ omis = valeur actuelle conservée ; champ présent = remplace ("" / false / null efface)
         opts = {k: getattr(body, k) for k in ("se_mock", "uart_tx_bypass", "console_uart", "stub_fn")
                 if k in body.model_fields_set}
-        if "camera_image" in body.model_fields_set and not body.camera_image:
+        lp = Path(body.path)
+        given = body.model_fields_set
+        camera = body.camera_image
+        if not any(k in given for k in _SIMOPT_KEYS):
+            prog = _program_of_path(lp)
+            saved: dict = {}
+            if prog:
+                saved = _layered_options(prog)
+            if saved:  # aucune option dans la requête : options mémorisées du programme
+                opts = {k: saved[k] for k in ("se_mock", "uart_tx_bypass", "console_uart", "stub_fn") if k in saved}
+                given = given | set(saved)
+                camera = saved.get("camera_image")
+        if "camera_image" in given and not camera:
             opts["camera_image"] = ""
-        if body.camera_image:
-            ci = body.camera_image
+        if camera:
+            ci = camera
             cand = CAMERA_DIR / ci if _IMAGE_RE.match(ci) else None
             if cand is None or not cand.is_file():
                 cand = CAMERA_DIR / f"{ci}.npy" if _IMAGE_RE.match(ci) else None
@@ -682,7 +1089,6 @@ def create_app(source: MetricsSource, reports_dir: Path | None = None) -> FastAP
                 raise HTTPException(404, f"image caméra introuvable : {ci!r}")
             opts["camera_image"] = str(cam)
         try:
-            lp = Path(body.path)
             kw = {"options": opts} if opts and hasattr(source, "session_opts") else {}
             source.load(body.core, str(ROOT / lp if not lp.is_absolute() and (ROOT / lp).exists() else lp), **kw)
         except KeyError as e:

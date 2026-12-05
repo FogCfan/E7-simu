@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import numpy as np
+from numpy.lib.stride_tricks import as_strided
 
 from .cms import OpContext, signed
 from .memory import Regions
@@ -55,19 +56,76 @@ class FeatureMap:
     def _span(self, addr: np.ndarray) -> tuple[int, int]:
         return int(addr.min()), int(addr.max()) + self.elem
 
-    def read(self, mem: Regions, height: int, width: int, depth: int) -> np.ndarray:
-        """Valeurs brutes [H, W, C] (int64), zero-point NON retiré."""
+    def _tile0_view(self, buf, lo: int, height: int, width: int, depth: int):
+        """Vue [H, W, C] par pas (sans tableau d'adresses) quand tout tient dans la tuile 0 ; None sinon."""
+        if min(self.stride_x, self.stride_y, self.stride_c) < 0:
+            return None
+        base = self.bases[0] - lo
+        if self.layout == "NHWC":
+            if self.stride_c not in (0, 1) and depth > 1:
+                return None
+            return as_strided(buf[base:], (height, width, depth), (self.stride_y, self.stride_x, 1))
+        blocks = -(-depth // 16)
+        v = as_strided(buf[base:], (height, width, blocks, 16), (self.stride_y, 16, self.stride_c, 1))
+        return v
+
+    def _fast_span(self, height: int, width: int, depth: int):
+        """(lo, hi) de la lecture en tuile 0, identique à `_span(addresses(...))` ; None si la voie rapide ne s'applique pas."""
+        if height > self.height0 or width > self.width0 or self.elem != 1:
+            return None
+        if min(self.stride_x, self.stride_y, self.stride_c) < 0:
+            return None
+        c = np.arange(depth, dtype=np.int64)
+        if self.layout == "NHWC":
+            if self.stride_c not in (0, 1) and depth > 1:
+                return None
+            cmax = int(depth - 1)
+        else:
+            cmax = int(((c // 16) * self.stride_c + c % 16).max())
+        lo = self.bases[0]
+        return lo, lo + (height - 1) * self.stride_y + (width - 1) * (self.stride_x if self.layout == "NHWC" else 16) + cmax + 1
+
+    def read(self, mem: Regions, height: int, width: int, depth: int, dtype=np.int64) -> np.ndarray:
+        """Valeurs brutes [H, W, C] (int64 par défaut), zero-point NON retiré."""
+        span = self._fast_span(height, width, depth)
+        if span is not None:
+            lo, hi = span
+            buf = np.frombuffer(mem.read(self.region, lo, hi - lo), dtype=np.uint8)
+            v = self._tile0_view(buf, lo, height, width, depth)
+            if self.layout != "NHWC":
+                v = v.reshape(height, width, -1)[:, :, :depth]
+            return (v.view(np.int8) if self.signed else v).astype(dtype)
         addr = self.addresses(height, width, depth)
         lo, hi = self._span(addr)
         buf = np.frombuffer(mem.read(self.region, lo, hi - lo), dtype=np.uint8)
         if self.elem == 1:
             raw = buf[addr - lo]
-            return raw.astype(np.int8 if self.signed else np.uint8).astype(np.int64)
+            return raw.astype(np.int8 if self.signed else np.uint8).astype(dtype)
         raise NotImplementedError(f"éléments de {self.elem} octets (int16/int32) : tâche T5")
 
     def write(self, mem: Regions, values: np.ndarray) -> None:
         """Écrit [H, W, C] (déjà saturé dans le type de sortie), en préservant les octets voisins."""
         height, width, depth = values.shape
+        span = self._fast_span(height, width, depth)
+        if span is not None and self.layout != "NHWC":
+            lo, hi = span
+            buf = bytearray(mem.read(self.region, lo, hi - lo))
+            v = self._tile0_view(np.frombuffer(buf, dtype=np.uint8), lo, height, width, depth)   # [H, W, blocs, 16]
+            raw = values.astype(np.int8).view(np.uint8) if self.signed else values.astype(np.uint8)
+            full, rest = divmod(depth, 16)
+            if full:
+                v[:, :, :full, :] = raw[:, :, :full * 16].reshape(height, width, full, 16)
+            if rest:                      # dernier bloc partiel : les canaux de bourrage gardent leur contenu
+                v[:, :, full, :rest] = raw[:, :, full * 16:]
+            mem.write(self.region, lo, bytes(buf))
+            return
+        if span is not None:
+            lo, hi = span
+            buf = bytearray(mem.read(self.region, lo, hi - lo))
+            v = self._tile0_view(np.frombuffer(buf, dtype=np.uint8), lo, height, width, depth)
+            v[...] = values.astype(np.int8).view(np.uint8) if self.signed else values.astype(np.uint8)
+            mem.write(self.region, lo, bytes(buf))
+            return
         addr = self.addresses(height, width, depth)
         lo, hi = self._span(addr)
         buf = bytearray(mem.read(self.region, lo, hi - lo))

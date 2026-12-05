@@ -25,6 +25,7 @@ MHU_SCRIPT = Path(__file__).resolve().parent / "py" / "e7_mhu.py"
 ETHOSU_SCRIPT = Path(__file__).resolve().parent / "py" / "e7_ethosu.py"
 I2C_SCRIPT = Path(__file__).resolve().parent / "py" / "e7_i2c.py"
 CPI_SCRIPT = Path(__file__).resolve().parent / "py" / "e7_cpi.py"
+CAMERA_FRAME_FILE = "camera_frame.bin"
 CAMERA_BPP = 1   # octets/pixel du frame buffer CPI : RAW8 SUPPOSE (non sourcé ; voir FIDELITE.md)
 NPU_ID = 0x10066001            # SPIKE_NPU.md §2.3 : valeur de l'OPTIMIZER_CONFIG émise par Vela dans le modèle
 NPU_ARENA_MAX = 0x200000       # arena TFLM du SDK AIDGE (2 Mio)
@@ -163,12 +164,15 @@ def _cpi_overlay(board: Board, outdir: Path, camera_image: tuple[int, int, bytes
         if p.type != "cpi":
             continue
         cores = [c for c in p.irq if c in execs]
-        img = ""
+        # Chemin de trame toujours passé : le CPI le relit si sa date change (Session.set_camera_frame) ;
+        # fichier absent = gris uni.
+        f = outdir / CAMERA_FRAME_FILE
         if camera_image:
             w, h, data = camera_image
-            f = outdir / "camera_frame.bin"
             f.write_bytes(w.to_bytes(4, "big") + h.to_bytes(4, "big") + bytes(data))
-            img = f.resolve().as_posix()
+        elif f.exists():
+            f.unlink()
+        img = f.resolve().as_posix()
         params = {"BLOCK": p.name, "NVICS": ["nvic_" + c.split("_", 1)[1] for c in cores],
                   "IRQ_NUMBER": p.irq[cores[0]] if cores else 0, "IMAGE": img, "BPP": CAMERA_BPP}
         script = _script_file(p.name, params, outdir, CPI_SCRIPT)

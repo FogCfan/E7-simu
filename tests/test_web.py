@@ -184,7 +184,7 @@ def test_sim_advanced_options_wired(client):
     html = client.get("/").text
     for i in ("sim-adv", "adv-se", "adv-uart-tx", "adv-stub", "adv-console", "cam-file"):
         assert 'id="%s"' % i in html
-    assert 'accept=".npy"' in html
+    assert 'accept=".npy,.png,.jpg,.jpeg,.bmp,.webp"' in html
     js = client.get("/app.js").text
     for k in ("/api/camera", "camera_image", "se_mock", "uart_tx_bypass", "stub_fn", "console_uart"):
         assert k in js
@@ -195,9 +195,9 @@ def test_sim_options_explicit_camera_list_and_booting(client):
     html = client.get("/").text
     # 1. cinq champs toujours envoyés
     assert 'se_mock: $("adv-se").checked' in js and 'camera_image: $("cam-select").value' in js
-    assert 'uart_tx_bypass: $("adv-uart-tx").checked ? "uart_send" : ""' in js
+    assert "OPTVAL.uart || \"uart_send\"" in js and "OPTVAL.stub || \"white_balance\"" in js
     # 3. liste des images caméra
-    assert 'id="cam-select"' in html and 'api("/api/camera")' in js and "e7twin-sim-opts:" in js
+    assert 'id="cam-select"' in html and 'api("/api/camera")' in js and "e7twin-sim-opts" not in js and "/simopts" in js
     # 4. indicateur de démarrage
     assert "S.booted" in js and "T(\"booting\")" in js
     assert "S.streak[id] >= 3" in js and "load_pct > 5" in js and "- S.tBase < 5" in js
@@ -206,9 +206,52 @@ def test_sim_options_explicit_camera_list_and_booting(client):
 def test_sim_options_saved_under_launched_program(client):
     js = client.get("/app.js").text
     assert "let optsDirty = false" in js
-    assert 'addEventListener("change", () => { optsDirty = true; })' in js
-    assert "if (optsDirty) { saveOpts(prog); optsDirty = false; return; }" in js
+    assert 'addEventListener("change", () => { optsDirty = true; setOrigin("manual"); })' in js
+    assert "if (optsDirty) { await saveOpts(prog); optsDirty = false; setOrigin(\"manual\"); return; }" in js
     assert "saveOpts(S.simProg)" not in js and "addEventListener(\"change\", saveOpts)" not in js
     # restoreOpts est appelé avant simLoadBody dans simulateElfs : les cases envoyées sont les cases cochées
     i = js.index("async function simulateElfs")
     assert js.index("restoreOpts(", i) < js.index("simLoadBody(core, path)", i)
+
+
+def test_display_rotation_option_default_on():
+    html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
+    js = (WEB_DIR / "app.js").read_text(encoding="utf-8")
+    css = (WEB_DIR / "style.css").read_text(encoding="utf-8")
+    assert re.search(r'<input type="checkbox" id="display-rot" checked>', html)   # cochée par défaut
+    assert 'v !== "0"' in js and "rot180" in js and "rotate(180deg)" in css
+    assert js.count("disp_rot:") == 3 and js.count("disp_rot_note:") == 3         # FR/EN/zh
+
+
+def test_live_camera_wired():
+    html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
+    js = (WEB_DIR / "app.js").read_text(encoding="utf-8")
+    for i in ("live-src", "live-fps", "live-start", "live-stop", "live-count", "live-msg", "live-video"):
+        assert f'id="{i}"' in html
+    assert '<option>1</option><option>2</option><option selected>5</option><option>10</option>' in html   # défaut 5 i/s
+    assert "getDisplayMedia" in js and "getUserMedia" in js and "/api/camera/live?w=" in js
+    assert "application/octet-stream" in js and "LIVE.busy" in js and "r.status === 409" in js and "onended" in js
+    assert "e7twin-live" in js and "S.status.state !== \"running\"" in js
+    for k in ("live_source", "live_screen", "live_webcam", "live_start", "live_stop", "live_sent", "live_wait"):
+        assert js.count(k + ":") == 3, k      # FR/EN/zh
+    # jamais de capture sans clic : liveStart n'est appelé que par le bouton
+    assert js.count("liveStart(") == 1 and 'addEventListener("click", liveStart)' in js
+
+
+def test_import_guided_flow_wired():
+    html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
+    js = (WEB_DIR / "app.js").read_text(encoding="utf-8")
+    for i in ("step1", "step2", "step3", "drop", "elf-file", "link-path", "link-btn", "linked-list", "st2-preset", "st2-adv", "st3-go",
+              "opts-origin", "opts-save-proj"):
+        assert f'id="{i}"' in html, i
+    assert 'accept=".elf,.axf,.out,.c"' in html and ".webp" in html and ".jpeg" in html and ".bmp" in html
+    assert "C:" + chr(92) + "Users" + chr(92) in html                       # exemple de chemin Windows en placeholder
+    for route in ('"/api/links"', "presetUrl(S.simProg) + \"/save\"", "/api/camera/image?name="):
+        assert route in js, route
+    assert "createImageBitmap" in js and "squareRgb(bmp" in js and "squareRgb(v, " in js     # recadrage partagé
+    assert "linked_missing" in js and "x.exists === false" in js and "link_422" in js and "link_409" in js and "link_404" in js
+    assert "opts_save_confirm" in js and "e7twin.json" in js
+    assert "e7twin-sim-opts" not in js and "fetchOpts" in js
+    for k in ("st1_title", "st2_title", "st3_go", "link_btn", "link_help", "linked_unlink", "preset_project", "preset_auto", "preset_none",
+              "orig_user", "orig_project", "orig_auto", "opts_save_proj", "link_422", "up_422", "cam_img_422"):
+        assert js.count(k + ":") == 3, k      # FR/EN/zh

@@ -176,3 +176,105 @@ def test_load_camera_image_npy(tmp_path):
     assert sim.load_camera_image(tmp_path / "a.npy") == (2, 2, bytes([0, 255, 127, 0]))
     np.save(tmp_path / "rgb.npy", np.full((3, 5, 3), 90, np.uint8))
     assert sim.load_camera_image(tmp_path / "rgb.npy")[:2] == (5, 3)
+
+
+def test_make_bayer_npy_miroir_horizontal_et_motif_grbg():
+    """Image asymétrique : le tampon caméra est miroité en horizontal, le motif GRBG est conservé."""
+    import importlib.util
+    import numpy as np
+    from pathlib import Path
+    spec = importlib.util.spec_from_file_location("mkbayer", Path(__file__).resolve().parents[1] / "scripts" / "make_bayer_npy.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    rgb = np.zeros((4, 8, 3), np.uint8)
+    rgb[:, 0, :] = 200            # colonne blanche à gauche seulement
+    plain = mod.to_bayer_grbg(rgb, mirror=False)
+    mir = mod.to_bayer_grbg(rgb, mirror=True)
+    assert plain[:, 0].min() == 200 and plain[:, 7].max() == 0
+    assert mir[:, 7].min() == 200 and mir[:, 0].max() == 0          # à droite après miroir
+    assert np.array_equal(mod.mirror_bayer(plain)[:, 1:], mir[:, 1:]) or mod.mirror_bayer(plain)[:, 6].min() == 200
+    # le motif GRBG est conservé : un canal rouge pur n'apparaît qu'en (ligne paire, colonne impaire)
+    red = np.zeros((4, 8, 3), np.uint8); red[..., 0] = 255
+    mr = mod.to_bayer_grbg(red, mirror=True)
+    assert (mr[0::2, 1::2] == 255).all() and mr.sum() == 255 * (mr[0::2, 1::2].size)
+
+
+def _cpi_ns():
+    ns = {"BLOCK": "cpi"}
+    exec(compile(CPI_SCRIPT.read_text(encoding="utf-8"), str(CPI_SCRIPT), "exec"), ns)
+    return ns
+
+
+def _frame_file(w, h, data):
+    return w.to_bytes(4, "big") + h.to_bytes(4, "big") + bytes(data)
+
+
+def test_cpi_recharge_image_modifiee_et_garde_l_ancienne_si_tronquee(tmp_path):
+    import os
+    ns = _cpi_ns()
+    f = tmp_path / "frame.bin"
+    f.write_bytes(_frame_file(2, 1, b"\x01\x02"))
+
+    def mtime(p):
+        return os.stat(p).st_mtime_ns if os.path.exists(p) else None
+
+    imgf = ns["ImageFile"](str(f), mtime, lambda p: open(p, "rb").read())
+    written = []
+    c = ns["Cpi"](1, imgf.poll(), lambda a, d: written.append(bytes(d)), None, imgf.poll)
+    c.write(0x28, 2 | (0 << 16)); c.write(0x30, 0x1000); c.write(0x00, 1 | 16)
+    assert written[-1] == b"\x01\x02"
+    f.write_bytes(_frame_file(2, 1, b"\x09\x08"))
+    os.utime(f, ns=(1, os.stat(f).st_mtime_ns + 10**9))
+    c.write(0x00, 1 | 16)
+    assert written[-1] == b"\x09\x08"
+    f.write_bytes(_frame_file(2, 1, b"\x05"))           # tronqué : on garde la précédente, sans lever
+    os.utime(f, ns=(1, os.stat(f).st_mtime_ns + 10**9))
+    c.write(0x00, 1 | 16)
+    assert written[-1] == b"\x09\x08" and c.frames == 3
+    f.unlink()                                           # fichier absent : image conservée
+    c.write(0x00, 1 | 16)
+    assert written[-1] == b"\x09\x08"
+
+
+def test_set_camera_frame_taille_et_atomicite(tmp_path):
+    from e7twin import sim
+    s = sim.Session.__new__(sim.Session)
+    s._workdir = tmp_path
+    s.camera_image = None
+    with pytest.raises(ValueError):
+        s.set_camera_frame(2, 2, b"\x00\x01\x02")
+    s.set_camera_frame(2, 1, b"\x01\x02")
+    dst = tmp_path / "stubs" / stubs.CAMERA_FRAME_FILE
+    assert dst.read_bytes() == _frame_file(2, 1, b"\x01\x02")
+    s.set_camera_frame(2, 1, b"\x03\x04")
+    assert dst.read_bytes() == _frame_file(2, 1, b"\x03\x04")
+    assert [p.name for p in dst.parent.iterdir()] == [stubs.CAMERA_FRAME_FILE]      # aucun temporaire résiduel
+    # PermissionError transitoire : réessayé
+    import os
+    real, n = os.replace, [0]
+
+    def flaky(a, b):
+        n[0] += 1
+        if n[0] < 3:
+            raise PermissionError("verrou")
+        return real(a, b)
+    os.replace = flaky
+    try:
+        s.set_camera_frame(2, 1, b"\x05\x06")
+    finally:
+        os.replace = real
+    assert dst.read_bytes() == _frame_file(2, 1, b"\x05\x06") and n[0] == 3
+
+
+def test_cpi_met_en_cache_la_trame_reechantillonnee():
+    ns = _cpi_ns()
+    calls, written = [], []
+    real = ns["make_frame"]
+    ns["make_frame"] = lambda *a: (calls.append(1), real(*a))[1]      # Cpi résout make_frame dans ns
+    c = ns["Cpi"](1, (2, 1, bytearray(b"\x01\x02")), lambda a, d: written.append(bytes(d)))
+    c.write(0x28, 4); c.write(0x30, 0x1000)
+    c.write(0x00, 1 | 16); c.write(0x00, 1 | 16)
+    assert len(calls) == 1 and written[0] == written[1] == b"\x01\x01\x02\x02"
+    c.image = (2, 1, bytearray(b"\x07\x08"))                          # nouvelle image : recalcul
+    c.write(0x00, 1 | 16)
+    assert len(calls) == 2 and written[2] == b"\x07\x07\x08\x08"

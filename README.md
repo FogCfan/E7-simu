@@ -60,6 +60,10 @@ Pour les collègues qui n'utilisent pas de terminal :
    - **Vérification** : lance `e7twin check` et donne un lien vers le rapport HTML ;
    - **Simulation** : chargement dans Renode, démarrage, pause, reset, métriques en direct.
 4. Une bascule FR/EN est disponible dans la page.
+5. Caméra en direct (Options avancées) : image fixe (`.npy`, `.jpg`, `.png`), écran du PC ou webcam du PC, pour tester sans caméra.
+6. Vitesse : `mobilenetv2` tourne à environ 0,1 s simulée par seconde réelle. « Accéléré » ne saute que les attentes (`WFI`). Le suivi de l'état est sondé à 2 Hz.
+7. Cache NPU : les permutations et poids décodés sont mis en cache dans `%TEMP%\e7twin_npu_cache`. `E7TWIN_NPU_CACHE=off` le désactive.
+8. Simuler son propre firmware (compilé dans son dépôt, `e7twin.json`) : voir [`docs/GUIDE_PROGRAMME.md`](docs/GUIDE_PROGRAMME.md).
 
 Tout tourne en émulation Renode : rien n'est vérifié sur la carte réelle.
 
@@ -72,6 +76,8 @@ Démonstration en émulation, avec des contournements (voir l'avertissement en f
 3. Dans « Options avancées » : cocher **Écho Secure Enclave**, **UART TX direct** et **Neutraliser white_balance** ; saisir `uart2` comme console.
 4. Choisir l'image caméra `photo` (`build/uploads/camera/photo.npy`), dans la liste ou par import (`.npy`).
 5. Charger mobilenetv2 sur m55_hp, puis démarrer.
+
+Image caméra : `scripts/make_bayer_npy.py` applique un miroir horizontal avant le mosaïquage GRBG (`--no-mirror` pour le désactiver) ; avec « Pivoter 180° » (onglet Écran, coché par défaut), l'orientation correspond à la carte (vérifié par l'utilisateur avec mobilenetv2). Les `.npy` générés avant ce changement s'affichent en miroir : les régénérer. Script de l'agent 08.
 
 À attendre :
 - « démarrage… » pendant environ 20 s, puis une charge proche de 100 % (~400 MIPS) ;
