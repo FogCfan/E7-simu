@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -276,10 +277,15 @@ def test_stack_overflow_unmapped_fault_in_session(example_elf):
     with sim.Session() as s:
         s.load_elf("m55_hp", elf)
         s.start()
-        assert s.run_until("STACK START", 90)
+        # `run_until` s'arrête dès qu'un accès non mappé est journalisé : la récursion peut déjà avoir fauté alors que la
+        # ligne UART « STACK START » n'est pas encore remontée (course). On attend donc le texte seul, sans ce raccourci ;
+        # le palier de boot est variable (3-14 s, plus sous charge).
+        end = time.time() + 240
+        while "STACK START" not in s.uart_text() and time.time() < end:
+            time.sleep(0.1)
+        assert "STACK START" in s.uart_text(), (s.uart_text()[-200:], s.faults())
         # laisse la recursion descendre sous la DTCM (la limite basse de la pile reelle est dtcm.base)
-        import time
-        deadline = time.time() + 60
+        deadline = time.time() + 180
         sp = dtcm.end
         while time.time() < deadline and sp >= dtcm.base:
             time.sleep(1)

@@ -727,14 +727,15 @@ def _rule_npu(b: board_mod.Board, core_id: str, npu_report: str | Path | None) -
 
 
 def run(elf_path: str | Path, core: str, atoc: str | Path | None = None, *,
-        su_dir: str | Path | None = None, npu_report: str | Path | None = None) -> Report:
+        su_dir: str | Path | None = None, npu_report: str | Path | None = None,
+        slot_profile: str | None = None) -> Report:
     """Analyse statique de ``elf_path`` pour le cœur ``core`` (``m55_hp`` ou ``m55_he``).
 
     ``atoc`` : JSON au format SETOOLS (règle 6). ``su_dir`` : dossier des ``.su`` (règle 4), par
     défaut le dossier de l'ELF. Lève ``KeyError`` (cœur inconnu), ``ValueError`` (cœur non
     exécutable ou fichier non ELF), ``FileNotFoundError``.
     """
-    b = board_mod.load()
+    b = board_mod.load().with_profile(slot_profile)  # profil de slots ATOC alternatif (sourcé dans le YAML)
     c = b.core(core)
     if not c.executable:
         raise ValueError(f"le cœur {core} n'est pas exécutable en v1 (cibles : "
@@ -776,7 +777,7 @@ def _find_elf(target: Path) -> Path | None:
 
 def main(target: str | Path, core: str, atoc: str | Path | None = None,
          out_dir: str | Path = "reports", su_dir: str | Path | None = None,
-         npu_report: str | Path | None = None) -> int:
+         npu_report: str | Path | None = None, slot_profile: str | None = None) -> int:
     """Point d'entrée CLI : ``e7twin check <projet|elf> --core ... [--atoc ...]``.
 
     ``target`` : un ELF, ou un dossier de projet (l'ELF ``*.elf`` le plus récent est retenu).
@@ -793,7 +794,8 @@ def main(target: str | Path, core: str, atoc: str | Path | None = None,
         print(f"erreur : aucun ELF trouvé pour {target}", file=sys.stderr)
         return 2
     try:
-        rep = run(elf, core, atoc, su_dir=su_dir, npu_report=npu_report)
+        rep = run(elf, core, atoc, su_dir=su_dir, npu_report=npu_report,
+                  slot_profile=slot_profile)
     except (KeyError, ValueError, OSError) as e:
         print(f"erreur : {e}", file=sys.stderr)
         return 2

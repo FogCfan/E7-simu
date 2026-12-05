@@ -117,6 +117,19 @@ int main(void) {
     <span id="sim-time" class="muted" title="Temps virtuel">t = 0.0 s</span>
   </div>
     <p id="sim-hint" class="muted" role="status"></p>
+    <details id="sim-adv" class="card">
+      <summary data-i18n="adv_title">Options avancées (contournements)</summary>
+      <p class="muted" data-i18n="adv_warn">Attention : ces options éloignent la simulation de la carte réelle.</p>
+      <label class="inline"><input type="checkbox" id="adv-se"> <span data-i18n="adv_se">Écho Secure Enclave (MHU)</span></label>
+      <label class="inline"><input type="checkbox" id="adv-uart-tx"> <span data-i18n="adv_uart_tx">UART TX direct, DMA non modélisé</span></label>
+      <label class="inline"><input type="checkbox" id="adv-stub"> <span data-i18n="adv_stub">Neutraliser white_balance, VCVT FP16 non géré par Renode</span></label>
+      <label class="inline"><span data-i18n="adv_console">UART console</span> <input type="text" id="adv-console" placeholder="uart2" size="8"></label>
+      <div class="inline">
+        <label class="inline"><span data-i18n="cam_label">Image caméra (.npy)</span> <input type="file" id="cam-file" accept=".npy"></label>
+        <label class="inline"><span data-i18n="cam_pick">Image</span> <select id="cam-select"><option value="">(aucune)</option></select></label>
+        <span id="cam-info" class="muted" role="status"></span>
+      </div>
+    </details>
     <nav class="tabs sub" id="nav-sub" role="tablist" aria-label="Vues de simulation">
       <button role="tab" id="tab-map" aria-controls="view-map" aria-selected="true" data-view="map" data-i18n="sub_map">Carte</button>
       <button role="tab" id="tab-cores" aria-controls="view-cores" aria-selected="false" data-view="cores" data-i18n="sub_cores">Cœurs</button>

@@ -23,6 +23,11 @@ dev = [
     "pytest>=8",
     "httpx>=0.27",
 ]
+# Exécuteur Ethos-U55 (e7twin.npu_exec) : décodage des poids (mlw_codec) et numpy
+npu = [
+    "ethos-u-vela>=5.1",
+    "numpy>=1.26",
+]
 
 [project.scripts]
 e7twin = "e7twin.cli:app"

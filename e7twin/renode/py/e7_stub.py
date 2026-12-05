@@ -1,6 +1,6 @@
 # Périphérique Python Renode de E7 Twin (agent 04).
 # Chargé via `script:` inline généré par e7twin/renode/stubs.py, qui définit avant d'exécuter ce fichier :
-#   KIND  : 'regfile' | 'counter' | 'uartdw'
+#   KIND  : 'regfile' | 'counter' | 'uartdw' | 'hwsem'
 #   BLOCK : nom du bloc (clé du modèle de carte)
 #   READY : {offset: masque OR-é en lecture}  (bits "ready/locked" que le matériel lèverait seul)
 #   FIXED : {offset: valeur} registres RO à valeur constante (regfile ; ex. CDC_HW_VER / CDC_LCNT)
@@ -12,6 +12,7 @@
 if request.IsInit:
     _regs = {}
     _seen = set()
+    _sem = {'owner': None, 'count': 0}
 else:
     off = request.Offset
     if KIND == 'counter':
@@ -30,6 +31,35 @@ else:
                 request.Value = _regs.get(off, 0)
         else:
             _regs[off] = request.Value
+    elif KIND == 'hwsem':
+        # HWSEM Alif (hwsem.h) : REQ(0) ecrire un master_id = demande ; lire = proprietaire courant (0 si libre) ;
+        # REL(4) lire = compteur de prises ; ecrire master_id = relache ; RST(8) ecrire 1 = remise a zero.
+        # Approximation : le compteur croit a chaque REQ du proprietaire (recursif) ; pas d'arbitrage entre
+        # cœurs au-dela de « le 1er arrive est proprietaire » (le vrai HWSEM n'est pas documente ici : FIDELITE.md).
+        if request.IsRead:
+            if off == 0:
+                request.Value = _sem['owner'] if _sem['owner'] is not None else 0
+            elif off == 4:
+                request.Value = _sem['count']
+            else:
+                request.Value = 0
+        else:
+            v = request.Value
+            if off == 0:
+                if _sem['owner'] is None:
+                    _sem['owner'] = v
+                    _sem['count'] = 1
+                elif _sem['owner'] == v:
+                    _sem['count'] += 1
+            elif off == 4:
+                if _sem['owner'] == v:
+                    _sem['count'] -= 1
+                    if _sem['count'] <= 0:
+                        _sem['owner'] = None
+                        _sem['count'] = 0
+            elif off == 8 and (v & 1):
+                _sem['owner'] = None
+                _sem['count'] = 0
     elif KIND == 'uartdw':
         # registres DesignWare APB UART au-dela du NS16550 de Renode (offset absolu = WINDOW + offset)
         a = WINDOW + off

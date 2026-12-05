@@ -33,6 +33,8 @@ ROOT = Path(__file__).resolve().parent.parent
 SPIKE_DIR = ROOT / "build" / "spike"
 EXAMPLES_DIR = ROOT / "build" / "examples"
 UPLOAD_DIR = ROOT / "build" / "uploads"
+CAMERA_DIR = UPLOAD_DIR / "camera"
+MAX_CAMERA = 64 * 1024 * 1024
 SRC_EXAMPLES_DIR = ROOT / "examples"
 _core_cache: dict[str, tuple[float, str | None]] = {}  # chemin ELF -> (mtime, core_guess)
 _building: set[str] = set()  # noms en cours de compilation (/api/build/source)
@@ -63,6 +65,12 @@ class SpeedBody(BaseModel):
 class LoadBody(BaseModel):
     core: str
     path: str
+    # Options de Session facultatives (omises : valeurs du serveur / du chargement précédent conservées)
+    se_mock: bool | None = None
+    uart_tx_bypass: str | None = None
+    console_uart: str | None = None
+    stub_fn: str | None = None
+    camera_image: str | None = None   # nom renvoyé par POST /api/camera, ou chemin sous build/
 
 
 class CheckRunBody(BaseModel):
@@ -529,6 +537,46 @@ def create_app(source: MetricsSource, reports_dir: Path | None = None) -> FastAP
             core = _deduce_core(path)
         return {"id": f"uploads/{stem}", "name": stem, "elf": _shown(path), "core_guess": core}
 
+    @app.get("/api/camera")
+    def list_camera() -> list[dict]:
+        out: list[dict] = []
+        if not CAMERA_DIR.is_dir():
+            return out
+        from . import sim
+        for p in sorted(CAMERA_DIR.glob("*.npy"), key=lambda q: q.stem):
+            try:
+                w, h, _ = sim.load_camera_image(p)
+            except Exception:
+                continue
+            out.append({"name": p.stem, "width": w, "height": h})
+        return out
+
+    @app.post("/api/camera")
+    async def upload_camera(request: Request, name: str = "") -> dict:
+        stem = re.sub(r"[^A-Za-z0-9_.-]", "_", Path(name.replace("\\", "/")).name)
+        stem = stem[:-4] if stem.lower().endswith(".npy") else stem
+        stem = stem.strip("._") or _anon_name()
+        too_big = f"fichier trop gros (max {MAX_CAMERA // (1024 * 1024)} Mo)"
+        if int(request.headers.get("content-length") or 0) > MAX_CAMERA:
+            raise HTTPException(400, too_big)
+        data = b""
+        async for chunk in request.stream():
+            data += chunk
+            if len(data) > MAX_CAMERA:
+                raise HTTPException(400, too_big)
+        if not data.startswith(b"\x93NUMPY"):
+            raise HTTPException(400, "fichier .npy attendu (en-tête NUMPY absent)")
+        CAMERA_DIR.mkdir(parents=True, exist_ok=True)
+        path = CAMERA_DIR / f"{stem}.npy"
+        path.write_bytes(data)
+        try:
+            from . import sim
+            w, h, _ = sim.load_camera_image(path)
+        except Exception as e:
+            path.unlink(missing_ok=True)
+            raise HTTPException(400, f"image caméra refusée : {e}") from e
+        return {"name": stem, "path": _shown(path), "width": w, "height": h}
+
     @app.post("/api/build/source")
     async def build_source_route(request: Request, core: str = "", name: str = "") -> dict:
         from . import build as build_mod
@@ -619,9 +667,24 @@ def create_app(source: MetricsSource, reports_dir: Path | None = None) -> FastAP
 
     @app.post("/api/sim/load")
     def sim_load(body: LoadBody) -> dict:
+        # Champ omis = valeur actuelle conservée ; champ présent = remplace ("" / false / null efface)
+        opts = {k: getattr(body, k) for k in ("se_mock", "uart_tx_bypass", "console_uart", "stub_fn")
+                if k in body.model_fields_set}
+        if "camera_image" in body.model_fields_set and not body.camera_image:
+            opts["camera_image"] = ""
+        if body.camera_image:
+            ci = body.camera_image
+            cand = CAMERA_DIR / ci if _IMAGE_RE.match(ci) else None
+            if cand is None or not cand.is_file():
+                cand = CAMERA_DIR / f"{ci}.npy" if _IMAGE_RE.match(ci) else None
+            cam = cand if cand is not None and cand.is_file() else _under(ci, ROOT / "build")
+            if not cam.is_file():
+                raise HTTPException(404, f"image caméra introuvable : {ci!r}")
+            opts["camera_image"] = str(cam)
         try:
             lp = Path(body.path)
-            source.load(body.core, str(ROOT / lp if not lp.is_absolute() and (ROOT / lp).exists() else lp))
+            kw = {"options": opts} if opts and hasattr(source, "session_opts") else {}
+            source.load(body.core, str(ROOT / lp if not lp.is_absolute() and (ROOT / lp).exists() else lp), **kw)
         except KeyError as e:
             raise HTTPException(404, str(e.args[0])) from e
         except ValueError as e:
@@ -719,7 +782,9 @@ def create_app(source: MetricsSource, reports_dir: Path | None = None) -> FastAP
 
 
 def main(host: str = "127.0.0.1", port: int = 8000, fake: bool = True,
-         hp: str | None = None, he: str | None = None) -> int:
+         hp: str | None = None, he: str | None = None, uart_tx_bypass: str | None = None,
+         console_uart: str | None = None, se_mock: bool = False, camera_image: str | None = None,
+         stub_fn: str | None = None) -> int:
     """Lance le serveur. `fake=False` : simulation Renode (SimSource), avec `hp` / `he` chargés au démarrage.
     Codes : 0 normal, 2 erreur d'environnement ou d'image."""
     for stream in (sys.stdout, sys.stderr):
@@ -736,7 +801,9 @@ def main(host: str = "127.0.0.1", port: int = 8000, fake: bool = True,
         except ImportError as e:
             print(f"e7twin serve : simulation Renode indisponible ({e}) ; utiliser --fake.", file=sys.stderr)
             return 2
-        source = SimSource()
+        source = SimSource(session_opts={"se_mock": se_mock, "uart_tx_bypass": uart_tx_bypass,
+                                         "console_uart": console_uart, "stub_fn": stub_fn,
+                                         "camera_image": camera_image})
         try:
             for core, p in (("m55_hp", hp), ("m55_he", he)):
                 if p:

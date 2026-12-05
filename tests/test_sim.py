@@ -7,6 +7,7 @@ ils sont sautés proprement si Renode ou les ELF sont absents. Les autres n'ont 
 from __future__ import annotations
 
 import json
+import os
 import struct
 import time
 from pathlib import Path
@@ -270,24 +271,37 @@ def _ratio(s, dt=1.0):
     return (s.virtual_time() - v0) / (time.monotonic() - t0)
 
 
+def _wait_ratio(s, ok, timeout=60.0, dt=1.0):
+    """Mesure le ratio temps virtuel / temps réel par fenêtres de `dt` s jusqu'à ce que `ok(ratio)` soit vrai (ou
+    `timeout`). Renvoie (dernier ratio, vrai/faux). Le boot de Renode 1.17 a un palier de durée variable (3 à 14 s
+    mesurés, selon la charge de la machine) où le temps virtuel est figé : on attend une condition, pas une durée."""
+    import time
+    end, r = time.monotonic() + timeout, 0.0
+    while time.monotonic() < end:
+        r = _ratio(s, dt)
+        if ok(r):
+            return r, True
+    return r, False
+
+
 @_renode
 @pytest.mark.skipif(not LOAD_LOOP_HP.is_file(), reason="build/examples/load_loop_hp.elf absent")
 def test_set_advance_immediately_hot():
     with sim.Session() as s:
         s.load_elf("m55_hp", LOAD_LOOP_HP)
         s.start()
-        s.run_until("zzz-absent", 8)  # laisse passer le palier de boot
+        # le palier de boot est fini quand le temps virtuel avance de nouveau (en temps réel : ratio ~ 1)
+        r, ok = _wait_ratio(s, lambda r: r > 0.3)
+        assert ok, f"le temps virtuel n'avance jamais (ratio {r})"
         assert _ratio(s) < 2.0
         s.set_advance_immediately(True)
         assert s.advance_immediately is True
-        assert _ratio(s) > 1.5  # borné par la charge (le WFI seul est accéléré)
+        r, ok = _wait_ratio(s, lambda r: r > 1.5)  # borné par la charge (le WFI seul est accéléré)
+        assert ok, f"mode accéléré sans effet (ratio {r})"
         s.set_advance_immediately(False)
         # l'avance prise sur l'horloge réelle est d'abord résorbée (temps virtuel figé), puis le ratio revient à 1
-        for _ in range(30):
-            if _ratio(s, 0.5) > 0.8:
-                break
-        r = _ratio(s)
-        assert 0.5 < r < 2.0, r
+        r, ok = _wait_ratio(s, lambda r: 0.5 < r < 2.0, timeout=30)
+        assert ok, r
         s.set_advance_immediately(True)
         s.reset()
         assert s.advance_immediately is True
@@ -396,3 +410,87 @@ def test_kill_tree_posix_uses_killpg_windows_uses_kill(monkeypatch):
     monkeypatch.setattr(sim.os, "name", "nt")
     sim._kill_tree(proc)
     assert calls == ["kill"]
+
+
+# --- cycle AIDGE : SE factice, console par patch d'`uart_send`, ELF forcé (sans Renode)
+def test_se_mock_links_fusionnent_tx_et_rx_secpu():
+    from e7twin.renode import stubs
+
+    b = B.load()
+    links = stubs.mhu_links(b)
+    merged = stubs._se_mock_links(links)
+    assert "m55hp_secpu_0" in links and "secpu_m55hp_0" in links
+    assert "se_m55hp_0" in merged and "m55hp_secpu_0" not in merged and "secpu_m55hp_0" not in merged
+    se = merged["se_m55hp_0"]
+    assert se["se"] and se["tx"].type == "mhu_tx" and se["rx"].type == "mhu_rx"
+    # les liens entre cœurs ne sont pas touchés
+    assert merged["m55hp_m55he_0"] is links["m55hp_m55he_0"]
+
+
+def test_se_mock_desactive_par_defaut(tmp_path):
+    from e7twin.renode import stubs
+
+    b = B.load()
+    assert "mhu_m55hp_secpu_0:" in stubs.generate(b, tmp_path / "a")
+    mock = stubs.generate(b, tmp_path / "b", se_mock=True)
+    assert "mhu_se_m55hp_0:" in mock and "mhu_m55hp_secpu_0:" not in mock
+
+
+def test_uart_tx_bypass_code_est_un_thumb_aligne_avec_litteral():
+    assert len(sim.UART_TX_BYPASS_CODE) == 20  # + 4 o de littéral (adresse de THR) = 24 o <= taille d'uart_send
+
+
+def test_console_uart_par_defaut_est_printf_uart_de_la_carte():
+    s = sim.Session(skip_busy_loops=True)
+    assert s.console_uart == B.load().info.get("printf_uart")
+    assert sim.Session(console_uart="uart2").console_uart == "uart2"
+    assert sim.Session().se_mock is False and sim.Session().uart_tx_bypass is None
+
+
+@pytest.mark.skipif(not HELLO_HP.is_file(), reason="build/spike/hello_hp.elf absent")
+def test_elf_func_renvoie_adresse_taille_et_lma():
+    va, size, lma = sim._elf_func(HELLO_HP, "main")
+    assert size > 0 and lma >= 0x80000000 and va % 2 == 0
+    assert sim._elf_func(HELLO_HP, "symbole_inexistant_xyz") is None
+
+
+class _FakeMon:
+    def __init__(self):
+        self.cmds = []
+
+    def cmd(self, c):
+        self.cmds.append(c)
+
+
+def test_stub_fn_ecrit_bx_lr_a_la_lma_et_avertit(monkeypatch, capsys):
+    s = sim.Session(stub_fn="white_balance, bulk_color_correction")
+    assert s.stub_fn == ["white_balance", "bulk_color_correction"] and sim.Session().stub_fn == []
+    monkeypatch.setattr(sim, "_elf_func", lambda p, n: (0x80001000, 64, 0x80002000))
+    m = _FakeMon()
+    s._patch_stub_fns(m, [Path("x.elf")])
+    assert m.cmds == ["sysbus WriteWord 0x80002000 0x4770"] * 2
+    assert s.stubbed_fns == ["white_balance", "bulk_color_correction"]
+    assert "neutralisées" in capsys.readouterr().err
+
+
+def test_stub_fn_inconnue_erreur_claire(monkeypatch):
+    monkeypatch.setattr(sim, "_elf_func", lambda p, n: None)
+    s = sim.Session(stub_fn=["fonction_inexistante"])
+    m = _FakeMon()
+    with pytest.raises(sim.SimError, match="fonction_inexistante"):
+        s._patch_stub_fns(m, [Path("x.elf")])
+    assert m.cmds == []
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Job Object : Windows seulement")
+def test_kill_on_close_job_kills_child_when_parent_dies():
+    import subprocess, sys
+    code = ("import subprocess,sys,os;from e7twin import sim;"
+            "p=subprocess.Popen([sys.executable,'-c','import time;time.sleep(60)']);"
+            "assert sim._assign_kill_on_close_job(p);print(p.pid,flush=True);os._exit(1)")
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=30)
+    pid = int(out.stdout.split()[0])
+    import time
+    time.sleep(1.5)
+    tl = subprocess.run(["tasklist", "/FI", f"PID eq {pid}"], capture_output=True, text=True).stdout
+    assert str(pid) not in tl

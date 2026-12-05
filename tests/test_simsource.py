@@ -310,14 +310,53 @@ def test_real_ui_sequence_accelerated_and_reloads():
             s.load("m55_hp", str(elf))
             s.start()
             s.set_speed(True)
-            end = time.time() + 5
-            while time.time() < end:
+            # ~5 s de séquence minimum, puis on attend (jusqu'à 60 s) que le temps virtuel avance : le palier de boot de
+            # Renode 1.17 dure de 3 à 14 s selon la charge, une fenêtre fixe de 5 s était donc aléatoire.
+            t0 = time.time()
+            while time.time() - t0 < 60:
                 s.framebuffer()
                 s.profile("m55_hp")
                 assert s.status()["state"] == "running", s.status()
+                if time.time() - t0 >= 5 and s.status()["t_virtual_s"] > 0.2:
+                    break
                 time.sleep(0.2)
             assert s.status()["t_virtual_s"] > 0.2, s.status()  # chaque rechargement a bien démarré
             s.set_speed(False)
         assert s.status()["state"] == "running"
+    finally:
+        s.close()
+
+
+def test_session_opts_defaults_and_reload(tmp_path):
+    seen = []
+
+    class S(FakeSession):
+        pass
+
+    def factory():
+        seen.append(dict(s.session_opts))
+        return S()
+
+    elf = tmp_path / "x.elf"
+    elf.write_bytes(b"")
+    s = SimSource(session_factory=factory, check_fn=lambda p, c: SimpleNamespace(regions_usage={}), period=3600,
+                  session_opts={"se_mock": True, "stub_fn": ["a", "b"], "console_uart": None})
+    try:
+        assert s.session_opts == {"se_mock": True, "stub_fn": "a,b"}
+        s.load("m55_hp", str(elf))
+        assert seen == [{"se_mock": True, "stub_fn": "a,b"}]
+        s.load("m55_he", str(elf))                       # mêmes options : session conservée
+        assert len(seen) == 1
+        s.load("m55_he", str(elf), options={"uart_tx_bypass": "uart_send"})  # options changées : session recréée
+        assert len(seen) == 2 and seen[1]["uart_tx_bypass"] == "uart_send" and seen[1]["se_mock"] is True
+        assert set(s._images) == {"m55_hp", "m55_he"}    # l'autre image est rechargée
+        s.load("m55_hp", str(elf))                       # options gardées pour les rechargements
+        assert len(seen) == 2 and s.session_opts["uart_tx_bypass"] == "uart_send"
+        # options réversibles : clé présente et vide / False efface, session recréée
+        s.load("m55_hp", str(elf), options={"se_mock": False, "uart_tx_bypass": ""})
+        assert len(seen) == 3 and "se_mock" not in seen[2] and "uart_tx_bypass" not in seen[2]
+        assert s.session_opts == {"stub_fn": "a,b"}
+        s.load("m55_hp", str(elf), options={})           # omis : inchangé
+        assert len(seen) == 3
     finally:
         s.close()

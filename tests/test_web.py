@@ -178,3 +178,37 @@ def test_tests_tab_wired():
     js = (root / "app.js").read_text(encoding="utf-8")
     assert 'data-tab="tests"' in html and 'id="view-tests"' in html and 'id="tst-list"' in html
     assert "/api/tests" in js and "/run" in js and "board_cmd" in js
+
+
+def test_sim_advanced_options_wired(client):
+    html = client.get("/").text
+    for i in ("sim-adv", "adv-se", "adv-uart-tx", "adv-stub", "adv-console", "cam-file"):
+        assert 'id="%s"' % i in html
+    assert 'accept=".npy"' in html
+    js = client.get("/app.js").text
+    for k in ("/api/camera", "camera_image", "se_mock", "uart_tx_bypass", "stub_fn", "console_uart"):
+        assert k in js
+
+
+def test_sim_options_explicit_camera_list_and_booting(client):
+    js = client.get("/app.js").text
+    html = client.get("/").text
+    # 1. cinq champs toujours envoyés
+    assert 'se_mock: $("adv-se").checked' in js and 'camera_image: $("cam-select").value' in js
+    assert 'uart_tx_bypass: $("adv-uart-tx").checked ? "uart_send" : ""' in js
+    # 3. liste des images caméra
+    assert 'id="cam-select"' in html and 'api("/api/camera")' in js and "e7twin-sim-opts:" in js
+    # 4. indicateur de démarrage
+    assert "S.booted" in js and "T(\"booting\")" in js
+    assert "S.streak[id] >= 3" in js and "load_pct > 5" in js and "- S.tBase < 5" in js
+
+
+def test_sim_options_saved_under_launched_program(client):
+    js = client.get("/app.js").text
+    assert "let optsDirty = false" in js
+    assert 'addEventListener("change", () => { optsDirty = true; })' in js
+    assert "if (optsDirty) { saveOpts(prog); optsDirty = false; return; }" in js
+    assert "saveOpts(S.simProg)" not in js and "addEventListener(\"change\", saveOpts)" not in js
+    # restoreOpts est appelé avant simLoadBody dans simulateElfs : les cases envoyées sont les cases cochées
+    i = js.index("async function simulateElfs")
+    assert js.index("restoreOpts(", i) < js.index("simLoadBody(core, path)", i)

@@ -116,6 +116,7 @@ class Image:
     boot: bool = True         # démarre le cœur
     load_address: int | None = None   # obligatoire pour un .bin ; ELF : déduit des segments
     vtor: int | None = None   # base de la table des vecteurs (MRAM) ; défaut : adresse de chargement mini
+    force_core: bool = False  # impose `core` : pas de déduction par slot ATOC (ELF lié hors slot, ex. 0x80008000)
 
     @property
     def is_elf(self) -> bool:
@@ -146,28 +147,83 @@ def _elf_symbol(path: Path, name: str) -> int | None:
     return None
 
 
-def assign_core(path: str | Path, b: boardmod.Board | None = None) -> tuple[str, int]:
-    """(cœur, base de l'image) d'un ELF d'après son adresse de chargement : slot MRAM/OSPI HP ou HE.
+def _elf_func(path: Path, name: str) -> tuple[int, int, int] | None:
+    """(adresse d'exécution, taille, adresse de CHARGEMENT) d'une fonction ; None si absente ou sans segment.
+
+    La LMA sert à patcher une fonction copiée en TCM par le Reset_Handler du SDK (le patch doit être fait
+    dans l'image en MRAM : la copie se produit après le dé-halt)."""
+    from elftools.elf.elffile import ELFFile
+
+    with path.open("rb") as f:
+        elf = ELFFile(f)
+        sec = elf.get_section_by_name(".symtab")
+        if sec is None:
+            return None
+        for sym in sec.get_symbol_by_name(name) or []:
+            va = sym["st_value"] & ~1
+            for seg in elf.iter_segments():
+                if seg["p_type"] == "PT_LOAD" and seg["p_vaddr"] <= va < seg["p_vaddr"] + seg["p_filesz"]:
+                    return va, sym["st_size"], seg["p_paddr"] + (va - seg["p_vaddr"])
+    return None
+
+
+def _elf_initial_sp(path: Path, base: int) -> int | None:
+    """Mot 0 de la table des vecteurs (SP initial) lu à l'adresse de CHARGEMENT `base`."""
+    from elftools.elf.elffile import ELFFile
+
+    with path.open("rb") as f:
+        for s in ELFFile(f).iter_segments():
+            if s["p_type"] == "PT_LOAD" and s["p_filesz"] >= 4 and s["p_paddr"] <= base < s["p_paddr"] + s["p_filesz"]:
+                data = s.data()[base - s["p_paddr"]:base - s["p_paddr"] + 4]
+                return int.from_bytes(data, "little") if len(data) == 4 else None
+    return None
+
+
+def assign_core(path: str | Path, b: boardmod.Board | None = None, *, core: str | None = None) -> tuple[str, int]:
+    """(cœur, base de l'image) d'un ELF : slot MRAM/OSPI HP ou HE d'après l'adresse de chargement.
 
     La base est le plus petit paddr tombant dans le slot (là où se trouve la table des vecteurs).
+    Si l'ELF n'est pas entièrement dans un seul slot (lié au début de la MRAM, plus gros que le slot...), on
+    départage par le SP initial de la table des vecteurs : il doit tomber dans une mémoire visible du cœur
+    (ex. 0x20100000 = DTCM 1 Mio, que seul le HP possède). `core=` impose le cœur ; la base est alors le plus
+    petit paddr en MRAM/XIP.
     """
     b = b or boardmod.load()
     path = Path(path)
     if not path.is_file():
         raise SimError(f"ELF introuvable : {path}")
     segs = _elf_segments(path)
+    rom = [a for a, _ in segs if (r := b.region_at(a, "m55_hp") or b.region_at(a, "m55_he")) is not None
+           and r.kind in ("mram", "xip")]
     hits: dict[str, list[int]] = {}
-    for paddr, _ in segs:
+    overflow = 0  # segments qui débordent de leur slot (image plus grosse que le slot : liée ailleurs que prévu)
+    for paddr, size in segs:
         for s in b.atoc_slots:
             if s.base <= paddr < s.end:
                 hits.setdefault(s.core, []).append(paddr)
+                overflow += paddr + size > s.end
+    if core is not None:
+        if not rom:
+            raise SimError(f"{path.name} : aucun segment chargé en MRAM/OSPI")
+        return core, min(rom)
+    outside = len(rom) - sum(len(v) for v in hits.values()) + overflow  # hors de tout slot, ou débordant du slot
+    if len(hits) == 1 and outside == 0:
+        c = next(iter(hits))
+        return c, min(hits[c])
+    if rom:
+        base = min(rom)
+        sp = _elf_initial_sp(path, base)
+        cands = [c.id for c in b.cores if c.executable and sp is not None and any(
+            r.base <= sp <= r.end for r in b.regions_for(c.id))]
+        if len(cands) == 1:
+            return cands[0], base
     if not hits:
         raise SimError(f"{path.name} : aucun segment chargé dans un slot ATOC MRAM/OSPI "
                        f"({', '.join(f'{s.name}@{s.base:#x}' for s in b.atoc_slots)})")
     if len(hits) > 1:
         raise SimError(f"{path.name} : segments dans les slots de plusieurs cœurs {sorted(hits)}")
-    core = next(iter(hits))
-    return core, min(hits[core])
+    c = next(iter(hits))
+    return c, min(hits[c])
 
 
 def parse_atoc(path: str | Path, b: boardmod.Board | None = None) -> list[Image]:
@@ -208,22 +264,64 @@ def parse_atoc(path: str | Path, b: boardmod.Board | None = None) -> list[Image]
     return images
 
 
-def mpu_prime(b: boardmod.Board, cpu: str) -> list[str]:
-    """Commandes monitor armant le MPU d'un cœur pour rendre MRAM/XIP exécutables.
+# Remplaçant de `uart_send(const char *str, uint32_t len)` du SDK (mlek/platform/source/uart_tracelib.c) : écrit chaque
+# octet dans THR de l'UART console et rend 0. Thumb-2 (assemblé avec arm-none-eabi-as -mcpu=cortex-m33) :
+#   ldr r3,lit ; 1: cbz r1,2f ; ldrb r2,[r0],#1 ; str r2,[r3] ; subs r1,#1 ; b 1b ; 2: movs r0,#0 ; bx lr ; nop ; lit:
+# Les 4 derniers octets (le littéral, adresse de THR) sont ajoutés à l'exécution. La fonction doit être alignée sur 4.
+UART_TX_BYPASS_CODE = bytes.fromhex("044b21b110f8012b1a600139f9e70020704700bf")
+
+MPU_REGIONS = 8           # DREGION du MPU de tlib (Renode 1.17 : MPU_TYPE = 0x800, pas 16 comme le M55 réel)
+PERIPH_BLOCK = 0x0FFFFFFF         # granularité d'ouverture des fenêtres de périphériques (256 Mio)
+PPB = (0xE0000000, 0xE00FFFFF)  # Private Peripheral Bus : constante d'architecture ARMv8-M (SCB, NVIC, MPU, SysTick)
+
+
+def mpu_spans(b: boardmod.Board, core: str, limit: int = MPU_REGIONS) -> list[tuple[int, int]]:
+    """Plages [début, fin] (alignées 32 o) que le MPU simulé doit laisser accessibles à `core`.
+
+    Dérivées du modèle de carte : mémoires visibles du cœur (TCM locales, SRAM, MRAM, XIP, alias), fenêtres de
+    périphériques, PPB. Les plages contiguës ou qui se recouvrent sont fusionnées ; au-delà de `limit`, on fusionne
+    d'abord les plus proches (cela ouvre aussi les trous entre elles : le bus signale toujours les accès non mappés).
+    """
+    iv = [(r.base, r.end - 1) for r in b.regions_for(core)]
+    # Périphériques : fenêtre élargie au bloc de 256 Mio qui la contient (comme la table du SDK : 0x1A.., 0x4..).
+    # Un périphérique NON modélisé reste ainsi signalé par le bus (« accès non mappé ») au lieu de lever MemManage.
+    iv += [(p.base & ~PERIPH_BLOCK, (p.base + p.size - 1) | PERIPH_BLOCK) for p in b.peripherals_for(core)]
+    iv.append(PPB)
+    iv = sorted((lo & ~0x1F, hi | 0x1F) for lo, hi in iv)
+    merged: list[list[int]] = []
+    for lo, hi in iv:
+        if merged and lo <= merged[-1][1] + 1:
+            merged[-1][1] = max(merged[-1][1], hi)
+        else:
+            merged.append([lo, hi])
+    while len(merged) > limit:
+        i = min(range(len(merged) - 1), key=lambda k: merged[k + 1][0] - merged[k][1])
+        merged[i][1] = merged[i + 1][1]
+        del merged[i + 1]
+    return [(lo, hi) for lo, hi in merged]
+
+
+def mpu_prime(b: boardmod.Board, cpu: str, core: str | None = None) -> list[str]:
+    """Commandes monitor armant le MPU d'un cœur : toute la carte accessible en RWX (mémoires + périphériques + PPB).
 
     tlib (Renode 1.17) interdit l'exécution à toute adresse >= 0x80000000 tant qu'aucune région MPU ne la
     permet (IACCVIOL à la 1re instruction), alors que la carte exécute depuis la MRAM avec le MPU éteint.
-    Une région RWX par région MRAM/XIP (attr 0 = Normal WB), puis MPU_CTRL = ENABLE | PRIVDEFENA.
-    Voir docs/SPIKE_RENODE.md (blocage 1) et docs/FIDELITE.md.
+    Comme `MPU_Setup()` du SDK est court-circuité (voir `Session._boot`), sa table n'est jamais chargée ; or
+    `platform_init` fait ensuite `MPU_CTRL = ENABLE | HFNMIENA` (PRIVDEFENA à 0) : tout ce qui n'est pas dans une
+    région est alors refusé (MemManage dès le 1er accès DTCM). La carte armée ici couvre donc tout ce que le modèle
+    de carte connaît, dérivée de `mpu_spans` (aucune constante d'adresse). Attributs : Normal WB, RW tout niveau,
+    exécutable partout (le XN et les attributs du SDK ne sont PAS reproduits : docs/FIDELITE.md).
+    Final : ENABLE | PRIVDEFENA.
     """
     def w(addr: int, val: int) -> str:
         return f"sysbus WriteDoubleWord {addr:#x} {val:#x} {cpu}"
 
     ctrl, rnr, rbar, rlar, mair0 = 0xE000ED94, 0xE000ED98, 0xE000ED9C, 0xE000EDA0, 0xE000EDC0
-    regs = [r for r in b.memories if r.kind in ("mram", "xip") and r.alias_of is None]
+    if core is None:
+        core = next((c.id for c in b.cores if c.executable and boardmod.renode_cpu_name(c.id) == cpu), "m55_hp")
     cmds = [w(mair0, 0xFF)]
-    for i, r in enumerate(regs):
-        cmds += [w(rnr, i), w(rbar, r.base | (0b01 << 1)), w(rlar, ((r.end - 1) & ~0x1F) | 1)]
+    for i, (lo, hi) in enumerate(mpu_spans(b, core)):
+        cmds += [w(rnr, i), w(rbar, lo | (0b01 << 1)), w(rlar, (hi & ~0x1F) | 1)]
     cmds.append(w(ctrl, 0b101))
     return cmds
 
@@ -263,6 +361,49 @@ def _kill_live() -> None:
 
 
 atexit.register(_kill_live)
+
+_JOB: object = None
+
+
+def _assign_kill_on_close_job(proc: subprocess.Popen) -> bool:
+    """Windows : rattache `proc` à un Job Object (KILL_ON_JOB_CLOSE) propre à ce process Python. Si Python est tué
+    brutalement (console fermée, kill -f), Windows ferme le handle du job et tue nos Renode, et eux seuls."""
+    global _JOB
+    if os.name != "nt":
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CreateJobObjectW.restype = wintypes.HANDLE
+        k32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+        k32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+        k32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+        if _JOB is None:
+            job = k32.CreateJobObjectW(None, None)
+            if not job:
+                return False
+
+            class _BASIC(ctypes.Structure):
+                _fields_ = [("a", ctypes.c_int64), ("b", ctypes.c_int64), ("LimitFlags", wintypes.DWORD),
+                            ("MinWS", ctypes.c_size_t), ("MaxWS", ctypes.c_size_t), ("ActiveLimit", wintypes.DWORD),
+                            ("Aff", ctypes.c_size_t), ("Prio", wintypes.DWORD), ("Sched", wintypes.DWORD)]
+
+            class _IO(ctypes.Structure):
+                _fields_ = [("c", ctypes.c_uint64 * 6)]
+
+            class _EXT(ctypes.Structure):
+                _fields_ = [("Basic", _BASIC), ("Io", _IO), ("ProcMem", ctypes.c_size_t),
+                            ("JobMem", ctypes.c_size_t), ("PeakProc", ctypes.c_size_t), ("PeakJob", ctypes.c_size_t)]
+
+            info = _EXT()
+            info.Basic.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            if not k32.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info)):
+                return False
+            _JOB = job
+        return bool(k32.AssignProcessToJobObject(_JOB, int(proc._handle)))
+    except Exception:
+        return False
 
 
 def format_lost(err: object, exit_code: int | None, journal: Path) -> str:
@@ -309,6 +450,7 @@ class Monitor:
             self.log.close()
             raise SimError(f"impossible de lancer Renode ({renode}) : {e}") from e
         _LIVE.add(self)
+        _assign_kill_on_close_job(self.proc)
         self.sock: socket.socket | None = None
         for _ in range(200):
             if self.proc.poll() is not None:
@@ -436,15 +578,35 @@ class Session:
     """Une machine Renode E7 pilotable (contrat docs/INTERFACES.md)."""
 
     def __init__(self, board: boardmod.Board | None = None, *, renode: Path | None = None,
-                 port: int | None = None, skip_busy_loops: bool = True, advance_immediately: bool = False) -> None:
-        """`skip_busy_loops` : court-circuite `sys_busy_loop_us` du SDK (les délais ne durent plus en temps virtuel ;
+                 port: int | None = None, skip_busy_loops: bool = True, advance_immediately: bool = False,
+                 uart_tx_bypass: str | None = None, console_uart: str | None = None, se_mock: bool = False,
+                 camera_image: str | Path | None = None, stub_fn: list[str] | str | None = None) -> None:
+        """`stub_fn` : fonctions du firmware (noms ELF) dont la 1re instruction devient `bx lr` (ex. une fonction FP16
+        MVE que Renode 1.17 ne sait pas exécuter). Opt-in, avertissement à l'exécution ; nom inconnu : SimError.
+        `skip_busy_loops` : court-circuite `sys_busy_loop_us` du SDK (les délais ne durent plus en temps virtuel ;
         elle scrute le compteur 32 kHz, stub Python : ~90 % du temps réel du boot de display_hp). 
         `advance_immediately` : le temps virtuel n'est plus calé sur le temps réel (`emulation SetAdvanceImmediately`) :
         supprime le palier de boot d'environ 5 s, mais la simulation court alors à 30-40x le temps réel pendant les
-        WFI. Mesures : docs/SPIKE_ECRAN.md §6."""
+        WFI. Mesures : docs/SPIKE_ECRAN.md §6.
+        `uart_tx_bypass` : nom de la fonction d'émission console du firmware (ex. "uart_send" du SDK mlek/AIDGE) à
+        remplacer par une écriture directe dans THR. Nécessaire quand le pilote UART du firmware émet par DMA
+        (RTE_UARTx_DMA_ENABLE) : le DMA-330 n'est pas modélisé, la fin de transfert n'arrive jamais et le cœur reste
+        en `__WFE`. None (défaut) : aucun patch. `console_uart` : UART visée (défaut : `printf_uart` de la carte).
+        `camera_image` : image (.npy, ou .png si Pillow est installé) écrite par le CPI simulé dans le frame buffer du
+        firmware à chaque capture ; None : gris uni 0x80. Voir `load_camera_image` et docs/FIDELITE.md.
+        `se_mock` : Secure Enclave factice (liens MHU `<cœur>_secpu_n` / `secpu_<cœur>_n` en écho : la requête revient
+        comme réponse). Sans lui, les `SERVICES_*` du SDK Alif n'ont pas de réponse (timeout). Voir docs/FIDELITE.md."""
+        self.se_mock = se_mock
+        if isinstance(stub_fn, str):
+            stub_fn = stub_fn.split(",")
+        self.stub_fn = [n.strip() for n in (stub_fn or []) if n.strip()]
+        self.stubbed_fns: list[str] = []
+        self.camera_image = load_camera_image(camera_image) if camera_image else None
+        self.uart_tx_bypass = uart_tx_bypass
         self.skip_busy_loops = skip_busy_loops
         self.advance_immediately = advance_immediately
         self.board = board or boardmod.load()
+        self.console_uart = console_uart or self.board_default_console(self.board)
         self._renode = Path(renode) if renode else toolchain.renode_binary()
         self._port = port
         self._images: list[Image] = []
@@ -468,6 +630,10 @@ class Session:
         self._workdir: Path | None = None
         self._profiles: dict[str, Path] = {}  # cœur -> fichier CollapsedStack du profiler Renode
         self._cpus = {c.id: boardmod.renode_cpu_name(c.id) for c in self.board.cores if c.executable}
+
+    @staticmethod
+    def board_default_console(b: boardmod.Board) -> str:
+        return b.info.get("printf_uart") or "uart4"
 
     # -- cycle de vie
     def __enter__(self) -> "Session":
@@ -504,7 +670,7 @@ class Session:
         m = self._mon
         m.cmd('mach create "e7"')
         m.cmd(f"machine LoadPlatformDescription @{self._rel(REPL)}")
-        m.cmd(f"machine LoadPlatformDescription @{self._rel(stubs.write(self.board, self._workdir / 'stubs'))}")
+        m.cmd(f"machine LoadPlatformDescription @{self._rel(stubs.write(self.board, self._workdir / 'stubs', self.se_mock, self._start_npu_worker(), self.camera_image))}")
         if self.advance_immediately:
             m.cmd("emulation SetAdvanceImmediately true")
         # Lecture d'un stub avant le boot. Cycle 4 : mesurée SANS effet sur le palier de ~5 s (voir SPIKE_RENODE.md
@@ -542,7 +708,24 @@ class Session:
                     pass
         raise SimError(f"terminal socket {uart} : aucun port utilisable ({err})")
 
+    def _start_npu_worker(self) -> int | None:
+        """Worker Ethos-U55 (e7twin.npu_exec.worker) ; None si numpy/Vela manquent (le NPU reste alors non mappé)."""
+        try:
+            import numpy  # noqa: F401
+            import ethosu.mlw_codec  # noqa: F401
+            from e7twin.npu_exec.worker import WorkerClient
+            self._npu_worker = WorkerClient()
+            self._npu_worker.start()
+            return self._npu_worker.sock.getpeername()[1]
+        except Exception as e:  # noqa: BLE001 - extra optionnel `npu`
+            self._npu_worker = None
+            print(f"NPU Ethos-U55 non émulé (worker indisponible : {e})", file=sys.stderr)
+            return None
+
     def close(self) -> None:
+        if getattr(self, "_npu_worker", None) is not None:
+            self._npu_worker.close()
+            self._npu_worker = None
         if self._mon is not None:
             self._disable_profilers()
         for r in self._readers.values():
@@ -564,8 +747,9 @@ class Session:
             return dst.relative_to(REPO).as_posix()
 
     # -- chargement
-    def load_elf(self, core: str, path: str | Path) -> None:
-        self.load_image(Image(core, Path(path)))
+    def load_elf(self, core: str, path: str | Path, *, force_core: bool = False) -> None:
+        """`force_core` : charge l'ELF sur `core` même si son adresse de liaison désigne un autre slot ATOC."""
+        self.load_image(Image(core, Path(path), force_core=force_core))
 
     def load_image(self, img: Image) -> None:
         if img.core not in self._cpus:
@@ -580,7 +764,7 @@ class Session:
         cpu = self._cpus[img.core]
         m = self._mon
         if img.is_elf:
-            core, base = assign_core(img.path, self.board)
+            core, base = assign_core(img.path, self.board, core=img.core if img.force_core else None)
             if core != img.core:
                 raise SimError(f"{Path(img.path).name} est lié pour {core} (slot MRAM) mais chargé sur {img.core}")
             # useVirtualAddress=false : adresses de CHARGEMENT (LMA) ; les ELF du SDK sont liés en TCM
@@ -633,7 +817,7 @@ class Session:
         started = [i for i in self._images if i.boot]
         for img in started:
             cpu = self._cpus[img.core]
-            for line in mpu_prime(self.board, cpu):
+            for line in mpu_prime(self.board, cpu, img.core):
                 m.cmd(line)
             if img.is_elf:
                 # MPU_Setup() du SDK commence par désarmer le MPU puis continue d'exécuter en MRAM : fault dans
@@ -647,12 +831,51 @@ class Session:
                 addr = _elf_symbol(Path(img.path), "sys_busy_loop_us") if self.skip_busy_loops else None
                 if addr is not None:
                     m.cmd(f"sysbus WriteDoubleWord {addr & ~1:#x} 0x47702000")
+                if self.uart_tx_bypass:
+                    self._patch_uart_tx(m, Path(img.path))
+        if self.stub_fn:
+            self._patch_stub_fns(m, [Path(i.path) for i in started if i.is_elf])
         self._t0 = 0.0
         self._t0 = self.virtual_time()  # origine du temps virtuel = instant du dé-halt
         self._vtime = 0.0
         for img in started:
             m.cmd(f"{self._cpus[img.core]} IsHalted false")
         self._booted = True
+
+    def _patch_stub_fns(self, m: "Monitor", paths: list[Path]) -> None:
+        """`stub_fn` : 1re instruction de chaque fonction nommée → `bx lr` (0x4770), dans la LMA (la fonction peut être
+        copiée en TCM après le dé-halt). Fonction introuvable dans toutes les images : SimError. Avertissement visible."""
+        missing = []
+        done: list[str] = []
+        for name in self.stub_fn:
+            hit = False
+            for p in paths:
+                f = _elf_func(p, name)
+                if f is None:
+                    continue
+                m.cmd(f"sysbus WriteWord {f[2]:#x} 0x4770")
+                hit = True
+            (done if hit else missing).append(name)
+        if missing:
+            raise SimError(f"--stub-fn : fonction(s) introuvable(s) dans les images chargées : {', '.join(missing)}")
+        self.stubbed_fns = done
+        print(f"AVERTISSEMENT : fonctions neutralisées (bx lr) : {', '.join(done)} - ne reflète pas la carte "
+              f"(contournement --stub-fn, voir docs/FIDELITE.md)", file=sys.stderr, flush=True)
+
+    def _patch_uart_tx(self, m: "Monitor", path: Path) -> None:
+        """Remplace la fonction `uart_tx_bypass` de l'image (dans sa LMA, avant la copie en TCM) par `UART_TX_BYPASS_CODE`."""
+        f = _elf_func(path, self.uart_tx_bypass)
+        if f is None:
+            return
+        va, size, lma = f
+        uart = next((p for p in self.board.peripherals if p.name == self.console_uart and p.type == "uart16550"), None)
+        if uart is None:
+            raise SimError(f"console_uart {self.console_uart!r} : UART inconnue du modèle de carte")
+        code = UART_TX_BYPASS_CODE + uart.base.to_bytes(4, "little")
+        if va % 4 or (size and size < len(code)):
+            raise SimError(f"{self.uart_tx_bypass} ({va:#x}, {size} o) : trop courte ou non alignée sur 4 pour le patch UART")
+        for i in range(0, len(code), 4):
+            m.cmd(f"sysbus WriteDoubleWord {lma + i:#x} {int.from_bytes(code[i:i + 4], 'little'):#x}")
 
     def start(self) -> None:
         self._open()
@@ -663,6 +886,7 @@ class Session:
         else:
             self._mon.cmd("start")
         self._running = True
+        self._started_at = time.monotonic()
 
     def pause(self) -> None:
         if self._mon is not None:
@@ -695,19 +919,38 @@ class Session:
             self._text = {k: "" for k in self._text}
         self._running = False
 
+    def _settle(self) -> None:
+        """Attend `MEM_SETTLE_S` après `start` avant toute pause/lecture mémoire : un accès monitor dans les premiers
+        ms d'exécution fige définitivement le temps virtuel de Renode 1.17 (cause du test_real_ui_sequence_...)."""
+        if self._running:
+            left = self.MEM_SETTLE_S - (time.monotonic() - getattr(self, "_started_at", 0.0))
+            if left > 0:
+                time.sleep(left)
+
     def read_mem(self, addr: int, size: int, core: str | None = None) -> bytes:
         """Lit `size` octets à `addr`. Sans `core` : vue du bus système (adresses globales, y compris les
         alias des TCM) ; avec `core` : vue de ce cœur (TCM locales à 0x0 / 0x20000000)."""
         self._open()
         ctx = f" {self._cpus[core]}" if core else ""
         out = bytearray()
-        while len(out) < size:
-            n = min(4096, size - len(out))
-            txt = self._mon.cmd(f"sysbus ReadBytes {addr + len(out):#x} {n}{ctx}")
-            got = bytes(int(x, 16) for x in re.findall(r"0x[0-9A-Fa-f]{1,2}\b", txt))
-            if len(got) != n:
-                raise SimError(f"lecture mémoire invalide à {addr + len(out):#x} ({len(got)}/{n} octets)")
-            out += got
+        # Émulation en marche : pause le temps de la lecture. Des `ReadBytes` sur une machine qui tourne, dans les
+        # premières centaines de ms du boot, figent durablement le temps virtuel de Renode 1.17 (vu via SimSource :
+        # stack_watermark au 1er échantillon, avant la bascule en mode accéléré).
+        self._settle()
+        pause = self._running
+        if pause:
+            self._mon.cmd("pause")
+        try:
+            while len(out) < size:
+                n = min(4096, size - len(out))
+                txt = self._mon.cmd(f"sysbus ReadBytes {addr + len(out):#x} {n}{ctx}")
+                got = bytes(int(x, 16) for x in re.findall(r"0x[0-9A-Fa-f]{1,2}\b", txt))
+                if len(got) != n:
+                    raise SimError(f"lecture mémoire invalide à {addr + len(out):#x} ({len(got)}/{n} octets)")
+                out += got
+        finally:
+            if pause:
+                self._mon.cmd("start")
         return bytes(out)
 
     _FB_BPP = {"ARGB8888": 4, "RGBA8888": 4, "RGB888": 3, "RGB565": 2, "ARGB1555": 2, "ARGB4444": 2, "AL44": 1, "AL8": 1}
@@ -748,6 +991,7 @@ class Session:
             return None
         size = pitch * height
         f = (self._workdir / "fb_capture.bin").resolve()
+        self._settle()
         pause = coherent and self._running
         if pause:
             self._mon.cmd("pause")
@@ -786,6 +1030,7 @@ class Session:
         return {"instructions": instr, "halted_or_wfi": halted, "pc": pc}
 
     STACK_PATTERN = 0xDEADBEEF
+    MEM_SETTLE_S = 0.5  # délai après `start` avant toute lecture mémoire en marche (cf. read_mem)
 
     def _stack_bounds(self, core: str) -> tuple[int, int] | None:
         """(__StackLimit, SP initial) du cœur, lus dans l'ELF et la table des vecteurs ; None si absents."""
@@ -994,10 +1239,39 @@ def _free_port() -> int:
     raise SimError("aucun port TCP libre")
 
 
+# ------------------------------------------------------------------ image caméra
+
+def load_camera_image(path: str | Path) -> tuple[int, int, bytes]:
+    """Image -> (largeur, hauteur, niveaux de gris 8 bits) pour le CPI simulé. `.npy` (2D, ou 3D : moyenne des canaux ;
+    flottants dans [0, 1] mis à l'échelle) ; `.png` seulement si Pillow est installé."""
+    import numpy as np
+    p = Path(path)
+    if not p.is_file():
+        raise FileNotFoundError(f"image caméra introuvable : {p}")
+    if p.suffix.lower() == ".npy":
+        a = np.load(p)
+    else:
+        try:
+            from PIL import Image as _PILImage
+        except ImportError as e:
+            raise RuntimeError("--camera-image : seuls les .npy sont lisibles sans Pillow (pip install pillow)") from e
+        a = np.asarray(_PILImage.open(p).convert("L"))
+    if a.ndim == 3:
+        a = a[..., :3].mean(axis=2)
+    if a.ndim != 2:
+        raise ValueError(f"image caméra : forme {a.shape} non gérée (2D ou HxWxC attendu)")
+    if a.dtype.kind == "f":
+        a = a * 255.0 if a.max() <= 1.0 else a
+    a = np.clip(a, 0, 255).astype(np.uint8)
+    return int(a.shape[1]), int(a.shape[0]), a.tobytes()
+
+
 # ------------------------------------------------------------------ point d'entrée CLI
 
 def main(elfs: list[str], hp: str | None, he: str | None, atoc: str | None,
-         headless: bool, expect: str | None, timeout: float) -> int:
+         headless: bool, expect: str | None, timeout: float, *, uart_tx_bypass: str | None = None,
+         console_uart: str | None = None, se_mock: bool = False, camera_image: str | None = None,
+         stub_fn: str | None = None) -> int:
     """`e7twin run` : 0 si `expect` apparaît sur une UART avant `timeout`, 1 sinon (ou abort CPU),
     2 en cas d'erreur d'environnement (Renode absent, ELF introuvable, image invalide)."""
     out = sys.stdout
@@ -1010,7 +1284,7 @@ def main(elfs: list[str], hp: str | None, he: str | None, atoc: str | None,
             images += parse_atoc(atoc, b)
         for core, p in (("m55_hp", hp), ("m55_he", he)):
             if p:
-                images.append(Image(core, Path(p)))
+                images.append(Image(core, Path(p), force_core=True))  # cœur choisi par l'utilisateur : pas de déduction
         for p in elfs or []:
             core, _ = assign_core(p, b)
             images.append(Image(core, Path(p)))
@@ -1025,7 +1299,8 @@ def main(elfs: list[str], hp: str | None, he: str | None, atoc: str | None,
                 print(f"erreur : deux images pour {img.core}", file=sys.stderr)
                 return 2
             seen[img.core] = img
-        with Session(b) as s:
+        with Session(b, uart_tx_bypass=uart_tx_bypass, console_uart=console_uart, se_mock=se_mock,
+                     camera_image=camera_image, stub_fn=stub_fn) as s:
             for img in images:
                 s.load_image(img)
             s.start()

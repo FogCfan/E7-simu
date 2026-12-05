@@ -17,7 +17,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -178,6 +178,7 @@ class Board:
     peripherals: tuple[Peripheral, ...]
     layout: dict[str, Any] = field(default_factory=dict)
     display: dict[str, Any] = field(default_factory=dict)
+    atoc_profiles: dict[str, Any] = field(default_factory=dict)
     info: dict[str, Any] = field(default_factory=dict)
     sources: dict[str, str] = field(default_factory=dict)
 
@@ -223,6 +224,24 @@ class Board:
                 return s
         raise KeyError(f"pas de slot ATOC {kind!r} pour le cœur {core_id!r}")
 
+    def with_profile(self, name: str | None) -> "Board":
+        """Copie de la carte où les slots ATOC du profil `name` remplacent ceux (même cœur et même
+        kind) du modèle par défaut. `None` : carte inchangée. `KeyError` si le profil est inconnu."""
+        if name is None:
+            return self
+        if name not in self.atoc_profiles:
+            raise KeyError(f"profil ATOC inconnu {name!r} (connus : {sorted(self.atoc_profiles)})")
+        new = self.atoc_profiles[name]["slots"]
+        keys = {(s.core, s.kind) for s in new}
+        kept = tuple(s for s in self.atoc_slots if (s.core, s.kind) not in keys)
+        out = replace(self, atoc_slots=kept + tuple(new))
+        for s in new:  # un slot de profil doit rester dans sa mémoire ; le chevauchement avec d'autres slots est assumé
+            want = SLOT_CONTAINER_KIND.get(s.kind)
+            if not any(r.base <= s.base and s.end <= r.end and (want is None or r.kind == want)
+                       for r in self.memories):
+                raise BoardError(f"profil {name}: slot {s.name} hors de toute région {want or ''}")
+        return out
+
     def to_dict(self) -> dict:
         return {
             "info": _jsonable(self.info),
@@ -232,6 +251,8 @@ class Board:
             "peripherals": [p.to_dict() for p in self.peripherals],
             "layout": _jsonable(self.layout),
             "display": _jsonable(self.display),
+            "atoc_profiles": {k: {"description": v["description"], "source": v["source"],
+                                  "slots": [x.to_dict() for x in v["slots"]]} for k, v in self.atoc_profiles.items()},
             "sources": dict(self.sources),
         }
 
@@ -323,6 +344,31 @@ def _list(raw: dict, key: str, where: str) -> list:
     return v
 
 
+def _profiles(raw: Any, where: str) -> dict[str, Any]:
+    """`atoc_profiles` : {nom: {description, source, slots: [{core, name, base, size, kind, source}]}}."""
+    if not isinstance(raw, dict):
+        raise BoardError(f"{where}: 'atoc_profiles' doit être un mapping")
+    out: dict[str, Any] = {}
+    for name, p in raw.items():
+        w = f"{where}: atoc_profiles[{name}]"
+        if not isinstance(p, dict) or not p.get("source"):
+            raise BoardError(f"{w}: mapping avec 'source' obligatoire")
+        slots = []
+        for i, s in enumerate(p.get("slots") or []):
+            ww = f"{w}.slots[{i}]"
+            if not s.get("source"):
+                raise BoardError(f"{ww}: 'source' obligatoire (aucune taille de slot sans source)")
+            slots.append(AtocSlot(core=str(_req(s, "core", ww)), name=str(_req(s, "name", ww)),
+                                  base=_int(_req(s, "base", ww), ww + ".base"),
+                                  size=_int(_req(s, "size", ww), ww + ".size"),
+                                  kind=str(_req(s, "kind", ww)), source=str(s["source"])))
+        if not slots:
+            raise BoardError(f"{w}: aucun slot")
+        out[str(name)] = {"description": str(p.get("description", "")), "source": str(p["source"]),
+                          "slots": tuple(slots)}
+    return out
+
+
 def _build(raw: Any, where: str) -> Board:
     if not isinstance(raw, dict):
         raise BoardError(f"{where}: le document YAML doit être un mapping")
@@ -406,6 +452,7 @@ def _build(raw: Any, where: str) -> Board:
         peripherals=tuple(periphs),
         layout=raw.get("layout") or {},
         display=raw.get("display") or {},
+        atoc_profiles=_profiles(raw.get("atoc_profiles") or {}, where),
         info=info if isinstance(info, dict) else {},
         sources={str(k): str(v) for k, v in sources.items()},
     )
@@ -470,8 +517,10 @@ def validate(board: Board) -> None:
                     errs.append(f"région {r.name}: alias d'un alias ({tgt.name})")
                 if tgt.kind != r.kind:
                     errs.append(f"région {r.name}: kind {r.kind} ≠ kind de {tgt.name} ({tgt.kind})")
-                if r.local:
-                    errs.append(f"région {r.name}: un alias global ne peut pas être local")
+                if r.local and not tgt.local:
+                    errs.append(f"région {r.name}: un alias local doit viser une région locale ({tgt.name} ne l'est pas)")
+                elif r.local and not set(r.visible_to) <= set(tgt.visible_to):
+                    errs.append(f"région {r.name}: visible_to d'un alias local ⊄ visible_to de {tgt.name}")
 
     # Chevauchements entre régions visibles d'un même cœur
     for cid in core_ids:
@@ -614,7 +663,10 @@ def generate_repl(board: Board) -> str:
         elif any(cid in m55_ids for cid in r.visible_to):
             regs.append(f"sysbus {_h(r.base)}")
         for a in aliases.get(r.name, []):
-            regs.append(f"sysbus {_h(a.base)}")
+            if a.local:
+                regs += [_point(a.base, renode_cpu_name(cid)) for cid in a.visible_to if cid in m55_ids]
+            else:
+                regs.append(f"sysbus {_h(a.base)}")
         if not regs:
             w(f"// {r.name} : non visible des cœurs simulés, omise")
             continue
@@ -646,14 +698,14 @@ def generate_repl(board: Board) -> str:
     # --- Non modélisés : MHU, NPU, blocs système locaux
     w("// --- Non modélisés ici (stubs Python de l'agent 04) :")
     for p in board.peripherals:
-        if p.type in ("mhu_rx", "mhu_tx", "ethos-u55") or (p.type == "sysctrl" and p.local):
+        if p.type in ("mhu_rx", "mhu_tx", "ethos-u55", "hwsem", "dma") or (p.type == "sysctrl" and p.local):
             irq = ", ".join(f"{k}@{v}" for k, v in p.irq.items()) or "-"
             w(f"//   {p.name:<22} {p.type:<9} {_h(p.base)} +{p.size:#x}  "
               f"{','.join(p.visible_to)} local={str(p.local).lower()} irq {irq}")
     w("")
 
     # --- Blocs système globaux : Tag (lecture 0, journalisée) en attendant les stubs
-    tags = [p for p in board.peripherals if p.type == "sysctrl" and not p.local]
+    tags = [p for p in board.peripherals if p.type in ("sysctrl", "gpio") and not p.local]
     if tags:
         w("sysbus:")
         w("    init add:")

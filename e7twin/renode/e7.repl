@@ -43,9 +43,10 @@ dwt_he: Miscellaneous.DWT @ {
     frequency: 160000000
 
 // --- Mémoires
-// itcm_hp (tcm, 256 Ko)  // + alias global sram2
+// itcm_hp (tcm, 256 Ko)  // + alias global itcm_hp_alias, sram2
 itcm_hp: Memory.MappedMemory @ {
     sysbus new Bus.BusPointRegistration { address: 0x00000000; cpu: cpu_hp };
+    sysbus new Bus.BusPointRegistration { address: 0x01000000; cpu: cpu_hp };
     sysbus 0x50000000
 }
     size: 0x00040000
@@ -57,9 +58,10 @@ dtcm_hp: Memory.MappedMemory @ {
 }
     size: 0x00100000
 
-// itcm_he (tcm, 256 Ko)  // + alias global sram4
+// itcm_he (tcm, 256 Ko)  // + alias global itcm_he_alias, sram4
 itcm_he: Memory.MappedMemory @ {
     sysbus new Bus.BusPointRegistration { address: 0x00000000; cpu: cpu_he };
+    sysbus new Bus.BusPointRegistration { address: 0x01000000; cpu: cpu_he };
     sysbus 0x58000000
 }
     size: 0x00040000
@@ -171,6 +173,9 @@ lpuart: UART.NS16550 @ sysbus <0x43008000, +0x40>
 //   mhu_m55he_m55hp_1_tx   mhu_tx    0x400b0000 +0x1000  m55_he local=true irq m55_he@44
 //   npu_hp                 ethos-u55 0x400e1000 +0x1000  m55_hp local=true irq m55_hp@55
 //   npu_he                 ethos-u55 0x400e1000 +0x1000  m55_he local=true irq m55_he@55
+//   hwsem0                 hwsem     0x4902e000 +0xc  m55_hp,m55_he local=false irq -
+//   evtrtr0                dma       0x49035000 +0xa0  m55_hp,m55_he local=false irq -
+//   dma0_sec               dma       0x49080000 +0x1000  m55_hp,m55_he local=false irq -
 //   m55hp_cfg              sysctrl   0x400f0000 +0x14  m55_hp local=true irq -
 
 sysbus:
@@ -182,6 +187,15 @@ sysbus:
         Tag <0x1a609000 0x14> "vbat"
         Tag <0x1a60a000 0x44> "ana"
         Tag <0x42007000 0x20> "lpgpio_ctrl"
+        Tag <0x49004000 0x78> "gpio4"
+        Tag <0x49006000 0x78> "gpio6"
+        Tag <0x49007000 0x78> "gpio7"
+        Tag <0x42002000 0x78> "lpgpio"
+        Tag <0x49008000 0x78> "gpio8"
+        Tag <0x49009000 0x78> "gpio9"
+        Tag <0x4900c000 0x78> "gpio12"
+        Tag <0x4900d000 0x78> "gpio13"
+        Tag <0x4900e000 0x78> "gpio14"
         Tag <0x43007000 0x24> "m55he_cfg"
         Tag <0x4902f000 0xbc> "clkctl_per_slv"
         Tag <0x4903f000 0xb0> "clkctl_per_mst"

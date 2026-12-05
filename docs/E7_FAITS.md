@@ -166,6 +166,24 @@ Sources : pack Alif installé localement `tools/packs/AlifSemiconductor/Ensemble
 
 **Non sourcé** : adresse réelle du framebuffer (fixée à l'édition de liens) ; taille physique de la dalle ; adresse I2C du GT911 ; numéro de broche INT ; bus exact d'initialisation du panneau (DSI supposé) ; fidélité de l'encodage ACTW/TOTALW (commentaire du driver ambigu) ; commentaire « Default: RGB888 » contredit par la valeur 2.
 
+## Cycle 42 — firmware AIDGE (alias ITCM, périphériques, slots)
+
+Sources locales : pack Alif 2.2.1 (`tools/packs/AlifSemiconductor/Ensemble/2.2.1`, **numéros de ligne propres à ce pack**, pas au commit épinglé plus haut) et SDK `C:\Dev\AIDGElif_aidge_sdk`.
+
+| Fait | Valeur | Source |
+|---|---|---|
+| Alias local ITCM (HP et HE) | 0x01000000, 256 Ko, local à chaque cœur (`itcm_hp_alias`, `itcm_he_alias`) | DFP `rtss_hp/core_defines.h` L16 (`ITCM_ALIAS_BIT` = 0x01000000) et L18 (`ITCM_BASE` 0) ; `Device/system/include/sys_utils.h` L162, L187 (conversion alias <-> adresse globale) ; linkers AIDGE HP/HE L41 (`LENGTH 0x40000`) |
+| Alias DTCM (non ajouté) | `DTCM_BASE`\|`DTCM_ALIAS_BIT` = 0x21000000 | `core_defines.h` L17, L19 ; aucun usage dans le firmware AIDGE : non modélisé |
+| HWSEM0 | 0x4902E000, 12 o (REQ @0, REL @4) | `rtss_hp/soc.h` L3304, L2455 ; `rtss_he/soc.h` L3298 ; SVD L49164. Comportement : à modéliser (stub agent 04) |
+| GPIO4 / GPIO6 / GPIO7 | 0x49004000 / 0x49006000 / 0x49007000, 0x78 chacun | `soc.h` L3266-3269, `GPIO_Type` L1579 ; SVD (dérivés de LPGPIO) |
+| GPIO8 / 9 / 12 / 13 / 14 | 0x49008000 / 0x49009000 / 0x4900C000 / 0x4900D000 / 0x4900E000, 0x78 chacun | `rtss_hp/soc.h` L3270-3276, `GPIO_Type` L1579 ; SVD L44125/44169/44301/44345/44389 ; IRQ0 243/251/275/283/291 non reportées. Tous existent sur l'AE722F80F55D5 |
+| EVTRTR0 | 0x49035000, 0xA0 | `rtss_hp/soc.h` L3326, `EVTRTR_Type` L2865 ; `rtss_he/soc.h` L3320 ; SVD L60601. Déclaré type `dma` (pas de type `evtrtr` dans board.py), non mappé |
+| LPGPIO | 0x42002000, 0x78 | `soc.h` L3243 ; SVD L13793 |
+| DMA0_SEC | 0x49080000, 0x1000 | `soc.h` L3331, L3486, `DMA_Type` L1353 ; SVD L66904 |
+| Profil ATOC `aidge_single_image` | HP : 0x80008000 + 0x477000 ; HE : 0x80008000 + 0x47F000 (MRAM) | linkers AIDGE `__ROM_BASE/__ROM_SIZE` (HP L33-34, HE L34-35) ; `tools/flash_mram.sh` L54, L87-105 (TOC à une seule entrée, `DEVICE` désactivé, `mramAddress` 0x80008000) |
+
+Notes : le profil n'élargit pas silencieusement les slots par défaut (HP 0x80200000 / HE 0x80000000, 2 Mio) : il s'active avec `e7twin check --slot-profile aidge_single_image`. Il chevauche volontairement les partitions Alif par défaut (une seule image flashée). Les IRQ GPIO/DMA existent dans le SVD (ex. GPIO4_IRQ0 = 211) mais ne sont pas reportées. HWSEM0 et DMA0_SEC sont déclarés mais non mappés dans le `.repl` (stubs de l'agent 04) ; GPIO/LPGPIO sont des `Tag` (lecture 0).
+
 ## Encore à vérifier (liste ouverte)
 
 1. Visibilité par maître des SRAM6_A/B, SRAM7, SRAM8 et SRAM9, ainsi que des alias SRAM2 à SRAM5 et des SRAM0/1 côté A32 (HRM).

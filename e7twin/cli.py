@@ -152,11 +152,15 @@ def check(
     npu_report: Annotated[
         Optional[Path], typer.Option("--npu-report", help="Rapport reports/<modèle>.npu.json : arena NPU vs SRAM.")
     ] = None,
+    slot_profile: Annotated[
+        Optional[str], typer.Option("--slot-profile", help="Profil de slots ATOC du YAML (ex. aidge_single_image).")
+    ] = None,
 ) -> None:
     """Barrière de compatibilité : verdict PASS/WARN/FAIL (code 1 si FAIL, 2 si erreur)."""
     _delegate("check", "check", str(target), core.value, str(atoc) if atoc else None,
               su_dir=str(su_dir) if su_dir else None,
-              npu_report=str(npu_report) if npu_report else None)
+              npu_report=str(npu_report) if npu_report else None,
+              slot_profile=slot_profile)
 
 
 @app.command()
@@ -174,6 +178,23 @@ def run(
         Optional[Path], typer.Option("--atoc", help="JSON ATOC : images, adresses et cœurs à démarrer.")
     ] = None,
     timeout: Annotated[float, typer.Option("--timeout", help="Délai max en secondes (temps réel).")] = 30.0,
+    uart_tx_bypass: Annotated[
+        Optional[str], typer.Option("--uart-tx-bypass", help="Fonction d'émission console du firmware à remplacer par "
+                                    "une écriture directe dans THR (pilote UART par DMA non modélisé), ex. uart_send.")
+    ] = None,
+    console_uart: Annotated[
+        Optional[str], typer.Option("--console-uart", help="UART de la console visée par --uart-tx-bypass (ex. uart2).")
+    ] = None,
+    se_mock: Annotated[
+        bool, typer.Option("--se-mock", help="Secure Enclave factice : les requêtes SERVICES_* reçoivent un écho.")
+    ] = False,
+    camera_image: Annotated[
+        Optional[Path], typer.Option("--camera-image", help="Image (.npy, ou .png avec Pillow) écrite par la caméra simulée à chaque capture (défaut : gris uni).")
+    ] = None,
+    stub_fn: Annotated[
+        Optional[str], typer.Option("--stub-fn", help="Fonctions du firmware à neutraliser (1re instruction -> bx lr), "
+                                    "séparées par des virgules. Contournement opt-in (ex. FP16 MVE non géré par Renode).")
+    ] = None,
 ) -> None:
     """Exécute les vrais binaires sur une E7 émulée (Renode)."""
     _delegate(
@@ -185,6 +206,11 @@ def run(
         headless,
         expect,
         timeout,
+        uart_tx_bypass=uart_tx_bypass,
+        console_uart=console_uart,
+        se_mock=se_mock,
+        camera_image=str(camera_image) if camera_image else None,
+        stub_fn=stub_fn,
     )
 
 
@@ -195,10 +221,25 @@ def serve(
     fake: Annotated[bool, typer.Option("--fake", help="Simulation factice (sans Renode).")] = False,
     hp: Annotated[Optional[Path], typer.Option("--hp", help="ELF M55-HP chargé au démarrage.")] = None,
     he: Annotated[Optional[Path], typer.Option("--he", help="ELF M55-HE chargé au démarrage.")] = None,
+    uart_tx_bypass: Annotated[
+        Optional[str], typer.Option("--uart-tx-bypass", help="Comme `run` : fonction d'émission console à remplacer (ex. uart_send).")
+    ] = None,
+    console_uart: Annotated[
+        Optional[str], typer.Option("--console-uart", help="Comme `run` : UART de la console (ex. uart2).")
+    ] = None,
+    se_mock: Annotated[bool, typer.Option("--se-mock", help="Comme `run` : Secure Enclave factice.")] = False,
+    camera_image: Annotated[
+        Optional[Path], typer.Option("--camera-image", help="Comme `run` : image (.npy) de la caméra simulée.")
+    ] = None,
+    stub_fn: Annotated[
+        Optional[str], typer.Option("--stub-fn", help="Comme `run` : fonctions à neutraliser, séparées par des virgules.")
+    ] = None,
 ) -> None:
-    """Dashboard web local + API REST/WebSocket."""
+    """Dashboard web local + API REST/WebSocket (les options de session servent de défaut aux chargements)."""
     _delegate("serve", "server", host=host, port=port, fake=fake,
-              hp=str(hp) if hp else None, he=str(he) if he else None)
+              hp=str(hp) if hp else None, he=str(he) if he else None,
+              uart_tx_bypass=uart_tx_bypass, console_uart=console_uart, se_mock=se_mock,
+              camera_image=str(camera_image) if camera_image else None, stub_fn=stub_fn)
 
 
 @app.command()

@@ -621,3 +621,82 @@ def test_tests_routes(gui, tmp_path, monkeypatch):
     j = gui.post("/api/tests/parity_hp/run").json()
     assert j["ok"] and j["sig"] == "E1C0E658" and j["core"] == "m55_hp" and j["board_cmd"] is None
     assert "test:parity_hp" not in server._building
+
+
+# ---- options de session au chargement + upload d'image caméra
+def _npy_bytes(shape=(4, 6)):
+    import io
+    import numpy as np
+    b = io.BytesIO()
+    np.save(b, np.full(shape, 7, dtype=np.uint8))
+    return b.getvalue()
+
+
+class _RecSource(FakeSource):
+    session_opts: dict = {}
+
+    def load(self, core, path, options=None):
+        self.last = (core, path, options)
+
+
+@pytest.fixture
+def optsrv(tmp_path, monkeypatch):
+    from e7twin import server
+    monkeypatch.setattr(server, "UPLOAD_DIR", tmp_path / "up")
+    monkeypatch.setattr(server, "CAMERA_DIR", tmp_path / "up" / "camera")
+    src = _RecSource(seed=7)
+    with TestClient(create_app(src, reports_dir=tmp_path / "rep")) as c:
+        c.src = src
+        yield c
+
+
+def test_camera_upload_and_load_options(optsrv):
+    r = optsrv.post("/api/camera?name=photo.npy", content=_npy_bytes())
+    assert r.status_code == 200, r.text
+    j = r.json()
+    assert (j["name"], j["width"], j["height"]) == ("photo", 6, 4)
+    assert j["path"].replace("\\", "/").endswith("camera/photo.npy")
+    r = optsrv.post("/api/sim/load", json={"core": "m55_hp", "path": "x.elf", "se_mock": True,
+                                           "uart_tx_bypass": "uart_send", "console_uart": "uart2",
+                                           "stub_fn": "white_balance", "camera_image": "photo"})
+    assert r.status_code == 200, r.text
+    opts = optsrv.src.last[2]
+    assert opts["se_mock"] is True and opts["uart_tx_bypass"] == "uart_send"
+    assert opts["console_uart"] == "uart2" and opts["stub_fn"] == "white_balance"
+    assert opts["camera_image"].replace("\\", "/").endswith("camera/photo.npy")
+
+
+def test_load_without_options_unchanged(optsrv):
+    assert optsrv.post("/api/sim/load", json={"core": "m55_hp", "path": "x.elf"}).status_code == 200
+    assert optsrv.src.last[2] is None or not any(optsrv.src.last[2].values()) if optsrv.src.last[2] else True
+
+
+def test_load_options_present_vs_omitted(optsrv):
+    optsrv.post("/api/sim/load", json={"core": "m55_hp", "path": "x.elf", "se_mock": False,
+                                       "uart_tx_bypass": "", "camera_image": ""})
+    assert optsrv.src.last[2] == {"se_mock": False, "uart_tx_bypass": "", "camera_image": ""}
+    optsrv.post("/api/sim/load", json={"core": "m55_hp", "path": "x.elf", "console_uart": "uart2"})
+    assert optsrv.src.last[2] == {"console_uart": "uart2"}
+
+
+def test_camera_list(optsrv):
+    assert optsrv.get("/api/camera").json() == []
+    optsrv.post("/api/camera?name=b.npy", content=_npy_bytes((4, 6)))
+    optsrv.post("/api/camera?name=a.npy", content=_npy_bytes((8, 5)))
+    assert optsrv.get("/api/camera").json() == [{"name": "a", "width": 5, "height": 8},
+                                                {"name": "b", "width": 6, "height": 4}]
+
+
+def test_camera_upload_rejects(optsrv):
+    assert optsrv.post("/api/camera?name=a", content=b"nope").status_code == 400
+    assert optsrv.post("/api/camera?name=a", content=b"\x93NUMPYgarbage").status_code == 400
+    r = optsrv.post("/api/sim/load", json={"core": "m55_hp", "path": "x.elf", "camera_image": "absente"})
+    assert r.status_code in (400, 404)
+    r = optsrv.post("/api/sim/load", json={"core": "m55_hp", "path": "x.elf", "camera_image": "../../etc/x"})
+    assert r.status_code in (400, 404)
+
+
+def test_camera_name_sanitized(optsrv):
+    r = optsrv.post("/api/camera?name=..%5C..%5Cevil%20x.npy", content=_npy_bytes())
+    assert r.status_code == 200
+    assert ".." not in r.json()["name"] and "/" not in r.json()["name"]

@@ -26,6 +26,9 @@ sources:
   soc_features: https://github.com/alifsemi/alif_ensemble-cmsis-dfp/blob/e8bd010fa8b0df9781bb15ecf4e2d40dbbac4f99/Device/soc/AE722F80F55D5/include/soc_features.h
   pdsc: https://github.com/alifsemi/alif_ensemble-cmsis-dfp/blob/e8bd010fa8b0df9781bb15ecf4e2d40dbbac4f99/AlifSemiconductor.Ensemble.pdsc
   dfp_appkit_retarget: https://github.com/alifsemi/alif_ensemble-cmsis-dfp/blob/e8bd010fa8b0df9781bb15ecf4e2d40dbbac4f99/Boards/AppKit-e7-aiml/Examples/M55_HP/Blinky/RTE/Services/AE722F80F55D5LS_M55_HP/retarget_config.h
+  # Sources locales (cycle 42) : pack Alif 2.2.1 installé et SDK AIDGE de l'utilisateur.
+  pack221: tools/packs/AlifSemiconductor/Ensemble/2.2.1 (PK dans les commentaires)
+  aidge_sdk: C:/Dev/AIDGE/alif_aidge_sdk (PK = pack221 ; linker/, tools/flash_mram.sh)
   # alif_vscode-template @ ebbf1513edaeffad912407543fe09da3c7ec9700
   tpl_retarget_hp: https://github.com/alifsemi/alif_vscode-template/blob/ebbf1513edaeffad912407543fe09da3c7ec9700/hello/RTE/Services/AE722F80F55D5LS_M55_HP/retarget_config.h
   tpl_retarget_he: https://github.com/alifsemi/alif_vscode-template/blob/ebbf1513edaeffad912407543fe09da3c7ec9700/hello/RTE/Services/AE722F80F55D5LS_M55_HE/retarget_config.h
@@ -68,6 +71,12 @@ memories:
   - {name: dtcm_he, base: 0x20000000, size: 0x00040000, kind: tcm, visible_to: [m55_he], local: true, alias_of: null,
      source: "mem_regions L161, L188 =SRAM5_SIZE ; pdsc L1759 DTCM_HE alias SRAM5"}
   # Alias globaux des TCM (adresses système, accessibles par tous les maîtres)
+  # Alias local ITCM à 0x01000000 (DFP : ITCM_ALIAS_BIT = bit 24 ; sys_utils.h convertit alias <-> adresse globale).
+  # Taille = celle de l'ITCM (ITCM_SIZE = SOC_FEAT_*_ITCM_SIZE). Utilisé par les scripts de lien AIDGE (ORIGIN ITCM).
+  - {name: itcm_hp_alias, base: 0x01000000, size: 0x00040000, kind: tcm, visible_to: [m55_hp], local: true, alias_of: itcm_hp,
+     source: "pack221 Device/soc/AE722F80F55D5/include/rtss_hp/core_defines.h L16 ITCM_ALIAS_BIT, L18 ITCM_BASE ; PK Device/system/include/sys_utils.h L162, L187 ; AIDGE linker/AE722F80F55D5-RTSS-HP.ld L41 (LENGTH 0x40000)"}
+  - {name: itcm_he_alias, base: 0x01000000, size: 0x00040000, kind: tcm, visible_to: [m55_he], local: true, alias_of: itcm_he,
+     source: "pack221 Device/soc/AE722F80F55D5/include/rtss_he/core_defines.h (ITCM_ALIAS_BIT) ; AIDGE linker/AE722F80F55D5-RTSS-HE.ld L41"}
   - {name: sram2, base: 0x50000000, size: 0x00040000, kind: tcm, visible_to: [a32_0, a32_1, m55_hp, m55_he], local: false, alias_of: itcm_hp,
      source: "mem_regions L85 L89 ; pdsc L1746 ; soc_features L51-52 HP_ITCM ; visibilité A32 (R)"}
   - {name: sram3, base: 0x50800000, size: 0x00100000, kind: tcm, visible_to: [a32_0, a32_1, m55_hp, m55_he], local: false, alias_of: dtcm_hp,
@@ -116,6 +125,20 @@ atoc_slots:
      source: "mem_regions L172 L176 APP_OSPI_FLASH_HE_*"}
   - {core: m55_hp, name: hp_app_ospi, base: 0xC0200000, size: 0x00200000, kind: ospi,
      source: "mem_regions L180 L184 APP_OSPI_FLASH_HP_*"}
+
+# -----------------------------------------------------------------------------
+# Profils de slots ATOC alternatifs (option --slot-profile de `e7twin check`). Remplacent, pour le
+# même cœur et le même kind, les slots par défaut ci-dessus. Chaque slot doit avoir sa source.
+# -----------------------------------------------------------------------------
+atoc_profiles:
+  aidge_single_image:
+    description: "alif_aidge_sdk : une seule image par TOC, liée en début de MRAM (flash_mram.sh), sans partition HP/HE de 2 Mio"
+    source: "aidge_sdk tools/flash_mram.sh L54 (LOAD_ADDRESS 0x80008000), L87-105 (TOC à une seule entrée, DEVICE disabled) ; AIDGE linker/AE722F80F55D5-RTSS-{HP,HE}.ld"
+    slots:
+      - {core: m55_hp, name: hp_aidge_mram, base: 0x80008000, size: 0x00477000, kind: mram,
+         source: "aidge_sdk linker/AE722F80F55D5-RTSS-HP.ld L33-34 __ROM_BASE 0x80008000, __ROM_SIZE 0x477000 ; flash_mram.sh L54"}
+      - {core: m55_he, name: he_aidge_mram, base: 0x80008000, size: 0x0047F000, kind: mram,
+         source: "aidge_sdk linker/AE722F80F55D5-RTSS-HE.ld L34-35 __ROM_BASE 0x80008000, __ROM_SIZE 0x47F000 ; flash_mram.sh L54"}
 
 # -----------------------------------------------------------------------------
 # Périphériques. irq : {cœur: numéro NVIC}. local: true = fenêtre privée du cœur
@@ -227,6 +250,37 @@ peripherals:
      source: "hp_soc L3220, L1198 ANA_Type ; he_soc L3215"}
   - {name: lpgpio_ctrl, type: sysctrl, base: 0x42007000, size: 0x20, irq: {}, visible_to: [m55_hp, m55_he],
      source: "hp_soc L3244, L1593 LPGPIO_CTRL_Type ; he_soc L3238 ; renode_e8 Tag pinctrl"}
+  - {name: hwsem0, type: hwsem, base: 0x4902E000, size: 0xC, irq: {}, visible_to: [m55_hp, m55_he],
+     source: "pack221 (numéros de ligne de CE pack local 2.2.1) : hp_soc L3304 HWSEM0_BASE, L2455 HWSEM_Type (12 o) ; he_soc L3298 ; SVD PK/Debug/SVD/AE722F80F55D5AS_CM55_HP_View.svd L49164 (addressBlock 12) ; REQ @0, REL @4 d'après diagnostic AIDGE (hwsem.h)"}
+  - {name: gpio4, type: gpio, base: 0x49004000, size: 0x78, irq: {}, visible_to: [m55_hp, m55_he],
+     source: "pack221 (numéros de ligne de CE pack local 2.2.1) : hp_soc L3266 GPIO4_BASE, L1579 GPIO_Type (120 o) ; he_soc L3260 ; SVD L43949 (derivedFrom LPGPIO) ; IRQ0 211 non reportée (lignes GPIO non modélisées)"}
+  - {name: gpio6, type: gpio, base: 0x49006000, size: 0x78, irq: {}, visible_to: [m55_hp, m55_he],
+     source: "pack221 (numéros de ligne de CE pack local 2.2.1) : hp_soc L3268 GPIO6_BASE, L1579 ; he_soc L3262 ; SVD L44037 ; IRQ0 227 non reportée"}
+  - {name: gpio7, type: gpio, base: 0x49007000, size: 0x78, irq: {}, visible_to: [m55_hp, m55_he],
+     source: "pack221 (numéros de ligne de CE pack local 2.2.1) : hp_soc L3269 GPIO7_BASE, L1579 ; he_soc L3263 ; SVD L44081 ; IRQ0 235 non reportée"}
+  - {name: lpgpio, type: gpio, base: 0x42002000, size: 0x78, irq: {}, visible_to: [m55_hp, m55_he],
+     source: "pack221 (numéros de ligne de CE pack local 2.2.1) : hp_soc L3243 LPGPIO_BASE, L1579 GPIO_Type (120 o) ; he_soc L3237 ; SVD L13793 (addressBlock 120)"}
+  - {name: gpio8, type: gpio, base: 0x49008000, size: 0x78, irq: {}, visible_to: [m55_hp, m55_he],
+     source: "pack221 (numéros de ligne de CE pack local 2.2.1) : hp_soc L3270 GPIO8_BASE, L1579 GPIO_Type (120 o) ; he_soc idem (AE722F80F55D5/rtss_he) ; SVD L44125 ; IRQ0 243 non reportée"}
+  - {name: gpio9, type: gpio, base: 0x49009000, size: 0x78, irq: {}, visible_to: [m55_hp, m55_he],
+     source: "pack221 (numéros de ligne de CE pack local 2.2.1) : hp_soc L3271 GPIO9_BASE, L1579 GPIO_Type (120 o) ; he_soc idem (AE722F80F55D5/rtss_he) ; SVD L44169 ; IRQ0 251 non reportée"}
+  - {name: gpio12, type: gpio, base: 0x4900C000, size: 0x78, irq: {}, visible_to: [m55_hp, m55_he],
+     source: "pack221 (numéros de ligne de CE pack local 2.2.1) : hp_soc L3274 GPIO12_BASE, L1579 GPIO_Type (120 o) ; he_soc idem (AE722F80F55D5/rtss_he) ; SVD L44301 ; IRQ0 275 non reportée"}
+  - {name: gpio13, type: gpio, base: 0x4900D000, size: 0x78, irq: {}, visible_to: [m55_hp, m55_he],
+     source: "pack221 (numéros de ligne de CE pack local 2.2.1) : hp_soc L3275 GPIO13_BASE, L1579 GPIO_Type (120 o) ; he_soc idem (AE722F80F55D5/rtss_he) ; SVD L44345 ; IRQ0 283 non reportée"}
+  - {name: gpio14, type: gpio, base: 0x4900E000, size: 0x78, irq: {}, visible_to: [m55_hp, m55_he],
+     source: "pack221 (numéros de ligne de CE pack local 2.2.1) : hp_soc L3276 GPIO14_BASE, L1579 GPIO_Type (120 o) ; he_soc idem (AE722F80F55D5/rtss_he) ; SVD L44389 ; IRQ0 291 non reportée"}
+  - {name: evtrtr0, type: dma, base: 0x49035000, size: 0xA0, irq: {}, visible_to: [m55_hp, m55_he],
+     source: "pack221 (numéros de ligne de CE pack local 2.2.1) : hp_soc L3326 EVTRTR0_BASE, L2865 EVTRTR_Type (160 o) ; he_soc L3320 ; SVD L60601 (addressBlock 160) ; type `dma` faute de type evtrtr dans board.py (non mappé dans le .repl, stub agent 04)"}
+  - {name: dma0_sec, type: dma, base: 0x49080000, size: 0x1000, irq: {}, visible_to: [m55_hp, m55_he],
+     source: "pack221 (numéros de ligne de CE pack local 2.2.1) : hp_soc L3331 DMA0_SEC_BASE, L3486 (DMA_Type*), L1353 DMA_Type (4096 o) ; he_soc L3325 ; SVD L66904 (derivedFrom DMA1_SEC) ; IRQ DMA0_IRQ0.. non reportées"}
+  - {name: i2c1, type: i2c, base: 0x49011000, size: 0x100, irq: {m55_hp: 133, m55_he: 133}, visible_to: [m55_hp, m55_he],
+     source: "aidge_sdk third_party/cmsis-alif/Device/soc/AE722F80F55D5/include/rtss_hp/soc.h L3272 I2C1_BASE, L2367 I2C_Type (256 o), L217 I2C1_IRQ_IRQn = 133 (rtss_he/soc.h L228 idem) ; DesignWare I2C, bus de la caméra ARX3A0 (adresse 7 bits 0x36 : components/Source/arx3A0_camera_sensor.c L42)"}
+  - {name: cpi, type: cpi, base: 0x49030000, size: 0x34, irq: {m55_hp: 345, m55_he: 345}, visible_to: [m55_hp, m55_he],
+     source: "aidge_sdk third_party/cmsis-alif/Device/soc/AE722F80F55D5/include/rtss_hp/soc.h L3315 CPI_BASE, L1744 CPI_Type (52 o), L457 CAM_IRQ_IRQn = 345 (rtss_he/soc.h L468 idem) ; registres : drivers/include/cpi.h"}
+  - {name: csi2, type: csi, base: 0x49033000, size: 0x30C, irq: {m55_hp: 344, m55_he: 344}, visible_to: [m55_hp, m55_he],
+     phy_stopstate: {offset: 0x4C, ready_bits: 0x10003},
+     source: "aidge_sdk third_party/cmsis-alif/Device/soc/AE722F80F55D5/include/rtss_hp/soc.h L3324 CSI_BASE, L2753 CSI_Type (780 o), L456 CSI_IRQ_IRQn = 344, L2656 CSI_PHY_STOPSTATE @0x4C ; bits : drivers/include/csi.h L57-62 (data 0/1 = bits 0-1, horloge = bit 16), sondé par DPHY_CSI2.c L97-107 jusqu'à l'état stop"}
   - {name: m55he_cfg, type: sysctrl, base: 0x43007000, size: 0x24, irq: {}, visible_to: [m55_hp, m55_he],
      source: "hp_soc L3249, L1765 M55HE_CFG_Type ; he_soc L3243 ; renode_e8 Tag clockctrl"}
   - {name: m55hp_cfg, type: sysctrl, base: 0x400F0000, size: 0x14, irq: {}, visible_to: [m55_hp], local: true,

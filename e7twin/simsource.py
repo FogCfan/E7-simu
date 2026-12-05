@@ -51,14 +51,31 @@ def parse_collapsed(text: str, top: int = PROFILE_TOP) -> list[dict]:
     return [{"name": k, "instructions": v, "pct": round(100.0 * v / total, 2)} for k, v in rows]
 
 
-QUEUE_MAX = 2000  # lignes UART / événements gardés entre deux relevés du WebSocket (les plus récents)
+SESSION_OPTS = ("se_mock", "uart_tx_bypass", "console_uart", "stub_fn", "camera_image")
+
+
+def _clean_opts(o: dict[str, Any]) -> dict[str, Any]:
+    """Ne garde que les options de Session connues et renseignées (None / "" / False = non fourni)."""
+    out = {k: o[k] for k in SESSION_OPTS if o.get(k)}
+    if isinstance(out.get("stub_fn"), (list, tuple)):
+        out["stub_fn"] = ",".join(out["stub_fn"])
+    if "camera_image" in out:
+        out["camera_image"] = str(out["camera_image"])
+    return out
+
+
+QUEUE_MAX = 2000 # lignes UART / événements gardés entre deux relevés du WebSocket (les plus récents)
 
 
 class SimSource:
     def __init__(self, board: board_mod.Board | None = None, *, session_factory: Callable[[], Any] | None = None,
                  check_fn: Callable[..., Any] | None = None, period: float = 0.25, slow_every: int = 4,
-                 profile: bool = False):
+                 profile: bool = False, session_opts: dict[str, Any] | None = None):
         self.board = board or board_mod.load()
+        # Options de Session (se_mock, uart_tx_bypass, console_uart, stub_fn, camera_image) : défauts du serveur,
+        # surchargés par load(..., options=...) et gardés pour les rechargements.
+        self.session_opts: dict[str, Any] = _clean_opts(session_opts or {})
+        self._session_opts_used: dict[str, Any] = dict(self.session_opts)
         self._factory = session_factory or self._default_factory
         self._check_fn = check_fn
         self.period = period
@@ -86,10 +103,11 @@ class SimSource:
     # ------------------------------------------------------------ construction
     def _default_factory(self):
         from . import sim
-        return sim.Session(self.board)
+        return sim.Session(self.board, **self.session_opts)
 
     def _ensure(self):
         if self._session is None:
+            self._session_opts_used = dict(self.session_opts)
             s = self._factory()
             s.__enter__()
             self._session = s
@@ -165,7 +183,7 @@ class SimSource:
             self._static[core] = {}
 
     # ------------------------------------------------------------ MetricsSource : commandes
-    def load(self, core: str, path: str) -> None:
+    def load(self, core: str, path: str, options: dict[str, Any] | None = None) -> None:
         c = self.board.core(core)  # KeyError
         if not c.executable:
             raise ValueError(f"le cœur {core} n'est pas exécutable")
@@ -175,6 +193,20 @@ class SimSource:
         from .sim import SimError
         with self._lock:
             self._recover()
+            new_opts = dict(self.session_opts)
+            for k in SESSION_OPTS:  # clé présente : remplace ; valeur vide / False / None : efface l'option
+                if options and k in options:
+                    new_opts.pop(k, None)
+                    new_opts.update(_clean_opts({k: options[k]}))
+            if self._session is not None and new_opts != self._session_opts_used:
+                # Options différentes de celles de la Session vivante : elle est recréée, les autres images rechargées.
+                others = {k: v for k, v in self._images.items() if k != core}
+                self._state = "error"
+                self._recover()
+                self.session_opts = new_opts
+                for oc, op in others.items():
+                    self.load(oc, op)
+            self.session_opts = new_opts
             try:
                 s = self._ensure()
                 if self._state == "running":

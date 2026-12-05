@@ -63,6 +63,22 @@ Pour les collègues qui n'utilisent pas de terminal :
 
 Tout tourne en émulation Renode : rien n'est vérifié sur la carte réelle.
 
+## Lancer le firmware mobilenetv2 (SDK AIDGE) depuis l'interface
+
+Démonstration en émulation, avec des contournements (voir l'avertissement en fin de section).
+
+1. Copier `C:\Dev\AIDGE\alif_aidge_sdk\build-hp\examples\mobilenetv2\mobilenetv2.axf` en `build/uploads/mobilenetv2.elf`. Le programme apparaît alors dans « Mes programmes ».
+2. Lancer `E7Twin.cmd`, puis ouvrir l'onglet **Simulation**.
+3. Dans « Options avancées » : cocher **Écho Secure Enclave**, **UART TX direct** et **Neutraliser white_balance** ; saisir `uart2` comme console.
+4. Choisir l'image caméra `photo` (`build/uploads/camera/photo.npy`), dans la liste ou par import (`.npy`).
+5. Charger mobilenetv2 sur m55_hp, puis démarrer.
+
+À attendre :
+- « démarrage… » pendant environ 20 s, puis une charge proche de 100 % (~400 MIPS) ;
+- `Camera configured` dans la console, puis le top-5 au bout d'une à deux minutes.
+
+Attention : ces options sont des contournements. Le temps NPU vaut 0 dans le temps simulé, et rien n'est vérifié sur la carte. Voir [`docs/FIDELITE.md`](docs/FIDELITE.md).
+
 Contrats entre modules : [`docs/INTERFACES.md`](docs/INTERFACES.md) · feuille de route : [`docs/ROADMAP.md`](docs/ROADMAP.md).
 
 ## macOS (non vérifié sur Mac)

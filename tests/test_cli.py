@@ -233,3 +233,18 @@ def test_serve_hp_he_ignored_if_unsupported(monkeypatch):
     result = runner.invoke(app, ["serve", "--fake", "--hp", "a.elf"])
     assert result.exit_code == 0, result.output
     assert calls == [("127.0.0.1", 8000, True)]
+
+
+def test_serve_passes_session_options(monkeypatch):
+    calls = []
+    _fake_module(monkeypatch, "server",
+                 lambda host="127.0.0.1", port=8000, fake=True, hp=None, he=None, uart_tx_bypass=None,
+                 console_uart=None, se_mock=False, camera_image=None, stub_fn=None:
+                 calls.append((hp, uart_tx_bypass, console_uart, se_mock, camera_image, stub_fn)) or 0)
+    r = runner.invoke(app, ["serve", "--hp", "a.axf", "--se-mock", "--uart-tx-bypass", "uart_send",
+                            "--console-uart", "uart2", "--stub-fn", "white_balance", "--camera-image", "p.npy"])
+    assert r.exit_code == 0, r.output
+    assert calls == [("a.axf", "uart_send", "uart2", True, "p.npy", "white_balance")]
+    calls.clear()
+    assert runner.invoke(app, ["serve"]).exit_code == 0
+    assert calls == [(None, None, None, False, None, None)]

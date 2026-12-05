@@ -71,6 +71,8 @@
       ver_rule: "Règle", ver_v: "Verdict", ver_measured: "Mesuré", ver_limit: "Limite", ver_expl: "Explication",
       ver_regions: "Occupation par région",
       sim_loading: "Chargement de « {0} » sur {1}…", sim_started: "Simulation démarrée.",
+      cam_pick: "Image", booting: "démarrage…", cam_none: "(aucune)",
+      adv_title: "Options avancées (contournements)", adv_warn: "Attention : ces options éloignent la simulation de la carte réelle.", adv_se: "Écho Secure Enclave (MHU)", adv_uart_tx: "UART TX direct, DMA non modélisé", adv_stub: "Neutraliser white_balance, VCVT FP16 non géré par Renode", adv_console: "UART console", cam_label: "Image caméra (.npy)", cam_ok: "Image « {0} » : {1}×{2}", cam_err: "Échec de l’envoi de l’image",
       err_action: "Action impossible", err_http: "Erreur", err_network: "Serveur injoignable.",
       sub_display: "Écran", disp_note: "Émulation : image lue dans le framebuffer, sans timing DSI",
       disp_off: "Écran inactif — le firmware n'a pas encore programmé le contrôleur CDC200",
@@ -102,6 +104,8 @@
       ver_rule: "Rule", ver_v: "Verdict", ver_measured: "Measured", ver_limit: "Limit", ver_expl: "Explanation",
       ver_regions: "Usage per region",
       sim_loading: "Loading “{0}” on {1}…", sim_started: "Simulation started.",
+      cam_pick: "Image", booting: "starting…", cam_none: "(none)",
+      adv_title: "Advanced options (workarounds)", adv_warn: "Warning: these options move the simulation away from the real board.", adv_se: "Secure Enclave echo (MHU)", adv_uart_tx: "Direct UART TX, DMA not modelled", adv_stub: "Neutralise white_balance, FP16 VCVT unsupported by Renode", adv_console: "Console UART", cam_label: "Camera image (.npy)", cam_ok: "Image “{0}”: {1}×{2}", cam_err: "Image upload failed",
       err_action: "Action failed", err_http: "Error", err_network: "Server unreachable.",
       sub_display: "Display", disp_note: "Emulation: image read from the framebuffer, no DSI timing",
       disp_off: "Display inactive — the firmware has not programmed the CDC200 controller yet",
@@ -133,6 +137,8 @@
       ver_rule: "规则", ver_v: "结论", ver_measured: "实测值", ver_limit: "限制", ver_expl: "说明",
       ver_regions: "各区域占用情况",
       sim_loading: "正在将“{0}”加载到 {1}…", sim_started: "仿真已开始。",
+      cam_pick: "图像", booting: "启动中…", cam_none: "（无）",
+      adv_title: "高级选项（变通方案）", adv_warn: "注意：这些选项会使仿真偏离真实开发板。", adv_se: "Secure Enclave 回显 (MHU)", adv_uart_tx: "直接 UART TX，不模拟 DMA", adv_stub: "禁用 white_balance（Renode 不支持 FP16 VCVT）", adv_console: "控制台 UART", cam_label: "相机图像 (.npy)", cam_ok: "图像“{0}”：{1}×{2}", cam_err: "图像上传失败",
       err_action: "操作失败", err_http: "错误", err_network: "无法连接服务器。",
       sub_display: "显示屏", disp_note: "仿真：从帧缓冲区读取图像，不含 DSI 时序",
       disp_off: "显示屏未启用——固件尚未配置 CDC200 控制器",
@@ -328,12 +334,23 @@
 
   // ---------- historiques ----------
   function resetHistory() {
+    S.booted = {}; S.streak = {}; S.tBase = null;
     S.hist = {}; S.uart = {}; S.events = []; S.seen = new Set(); S.lastT = -1;
     renderUart(); renderTimeline();
   }
   function onSample(d) {
     if (d.t_virtual_s < S.lastT) resetHistory();   // reset côté serveur
     S.sample = d;
+    // « démarrage… » (cf. renderMap) : un cœur chargé l'affiche tant que (1) il n'a pas eu de charge SOUTENUE
+    // (>= 3 échantillons consécutifs > 5 % ; un bref pic au boot ne compte pas) ET (2) il s'est écoulé < 5 s de
+    // temps virtuel depuis le start/reset (garde-fou pour les firmwares légitimement en WFI).
+    // S.booted[id] reste vrai jusqu'au prochain reset/rechargement ; S.tBase = temps virtuel du 1er échantillon.
+    S.booted = S.booted || {}; S.streak = S.streak || {};
+    if (S.tBase == null) S.tBase = d.t_virtual_s;
+    for (const [id, c] of Object.entries(d.cores)) {
+      S.streak[id] = c && c.load_pct > 5 ? (S.streak[id] || 0) + 1 : 0;
+      if (S.streak[id] >= 3) S.booted[id] = true;
+    }
     $("sim-time").textContent = "t = " + d.t_virtual_s.toFixed(1) + " s";
     if (d.t_virtual_s > S.lastT) {                 // le temps n'avance pas en pause
       S.lastT = d.t_virtual_s;
@@ -437,6 +454,7 @@
       if (kind === "core") {
         const c = S.sample && S.sample.cores[key];
         if (n.disabled) text = (sc[key] || "non exécuté") + " — " + n.base;
+        else if (c && S.status.state === "running" && (S.status.images || {})[key] && !(S.booted && S.booted[key]) && S.tBase != null && S.sample.t_virtual_s - S.tBase < 5) { pct = 0; text = T("booting"); }
         else if (c) { pct = c.load_pct; text = `charge ${c.load_pct.toFixed(1)} % · ${c.mips.toFixed(0)} MIPS`; }
       } else if (kind === "mem") {
         pct = memPct(key);
@@ -771,12 +789,61 @@
     $("ver-report").appendChild(wrap);
   }
 
+  // options avancées de /api/sim/load : les cinq champs sont toujours envoyés (contrat : champ présent = remplace)
+  let CAMERA = null;
+  const optsKey = (prog) => "e7twin-sim-opts:" + prog;
+  const progName = (path) => String(path).split(/[\\/]/).pop().replace(/\.(elf|axf)$/i, "").replace(/_(hp|he)$/, "");
+  function simLoadBody(core, path) {
+    return {
+      core, path,
+      se_mock: $("adv-se").checked,
+      uart_tx_bypass: $("adv-uart-tx").checked ? "uart_send" : "",
+      stub_fn: $("adv-stub").checked ? "white_balance" : "",
+      console_uart: $("adv-console").value.trim(),
+      camera_image: $("cam-select").value || "",
+    };
+  }
+  function currentOpts() {
+    return { se: $("adv-se").checked, tx: $("adv-uart-tx").checked, stub: $("adv-stub").checked, console: $("adv-console").value.trim(), cam: $("cam-select").value || "" };
+  }
+  // optsDirty : une option a été modifiée à la main depuis le dernier lancement ; elle est alors
+  // enregistrée sous le programme réellement lancé (jamais sous le précédent).
+  let optsDirty = false;
+  function saveOpts(prog) { if (prog) try { localStorage.setItem(optsKey(prog), JSON.stringify(currentOpts())); } catch (_) { /* ignoré */ } }
+  async function restoreOpts(prog) {
+    S.simProg = prog;
+    if (optsDirty) { saveOpts(prog); optsDirty = false; return; }   // choix manuel : on garde les cases
+    let o = null; try { o = JSON.parse(localStorage.getItem(optsKey(prog))); } catch (_) { /* ignoré */ }
+    if (!o) { saveOpts(prog); return; }
+    $("adv-se").checked = !!o.se; $("adv-uart-tx").checked = !!o.tx; $("adv-stub").checked = !!o.stub; $("adv-console").value = o.console || "";
+    await refreshCams(o.cam || "");
+    if (o.se || o.tx || o.stub || o.console || o.cam) $("sim-adv").open = true;
+  }
+  async function refreshCams(selected) {
+    const sel = $("cam-select"), keep = selected === undefined ? sel.value : selected;
+    let list = [];
+    try { const r = await api("/api/camera"); if (Array.isArray(r)) list = r; } catch (_) { /* serveur pas à jour : reste à (aucune) */ }
+    clear(sel); sel.appendChild(el("option", { value: "" }, T("cam_none")));
+    list.forEach((c) => sel.appendChild(el("option", { value: c.name }, `${c.name} (${c.width}×${c.height})`)));
+    sel.value = list.some((c) => c.name === keep) ? keep : "";
+  }
+  ["adv-se", "adv-uart-tx", "adv-stub", "adv-console", "cam-select"].forEach((id) => $(id).addEventListener("change", () => { optsDirty = true; }));
+  $("cam-file").addEventListener("change", async () => {
+    const f = $("cam-file").files[0], info = $("cam-info"); if (!f) return;
+    try {
+      const r = await api("/api/camera?name=" + encodeURIComponent(f.name), { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: f });
+      info.textContent = TF("cam_ok", r.name, r.width, r.height);
+      await refreshCams(r.name); optsDirty = true;
+    } catch (e) { info.textContent = T("cam_err") + " : " + e.message; }
+  });
+  refreshCams("");
   async function simulateElfs(elfs) {
     showTab("sim"); showError("");
+    await restoreOpts(progName(Object.values(elfs)[0] || "")); S.booted = {}; S.streak = {}; S.tBase = null;
     try {
       for (const [core, path] of Object.entries(elfs)) {
         $("sim-hint").textContent = TF("sim_loading", path.split(/[\\/]/).pop(), coreLabel(core));
-        await api("/api/sim/load", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ core, path }) });
+        await api("/api/sim/load", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(simLoadBody(core, path)) });
       }
       await simAction("start"); $("sim-hint").textContent = T("sim_started");
     } catch (e) { $("sim-hint").textContent = ""; showError(T("err_http") + " : " + e.message); }

@@ -15,9 +15,6 @@ Solution csolution copiée et adaptée de `tools/alif_vscode-template` (commit `
 | `dual_core_mhu_hp` / `dual_core_mhu_he` | HP + HE | ping-pong MHU ×100 ; UART4 : « PONG 100 » |
 | `display_hp` | HP | CDC200 → DSI → panneau ILI9806E 480×800 RGB565 ; barre blanche qui descend de 40 lignes toutes les 500 ms ; UART4 : « DISPLAY frame <n> » |
 | `load_loop_hp` / `load_loop_he` | HP + HE | boucle infinie, 1 tour = 1 s simulée ; calcul 10→90 % puis WFI ; UART4 : « HP tick <n> load <pct>% » |
-| `dual_core_mhu_hp` / `dual_core_mhu_he` | HP + HE | ping-pong MHU ×100 ; UART4 : « PONG 100 » |
-| `display_hp` | HP | CDC200 → DSI → panneau ILI9806E 480×800 RGB565 ; barre blanche qui descend de 40 lignes toutes les 500 ms ; UART4 : « DISPLAY frame <n> » |
-| `load_loop_hp` / `load_loop_he` | HP + HE | boucle infinie, 1 tour = 1 s simulée ; calcul 10→90 % puis WFI ; UART4 : « HP tick <n> load <pct>% » |
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File examples\build_all.ps1            # les 5
@@ -34,12 +31,8 @@ Descriptions lisibles par l'interface (une ligne par exemple, `nom — descripti
 - display_hp — affichage CDC200/DSI 480×800 RGB565, barre animée toutes les 500 ms, UART « DISPLAY frame <n> » — HP
 - load_loop_hp — charge cyclique 10→90 % sur 1 s simulée, veille WFI entre les tours — HP
 - load_loop_he — charge cyclique 10→90 % (déphasée) sur 1 s simulée, veille WFI entre les tours — HE
-
-Descriptions lisibles par l'interface (`nom — description — cœur(s)`) :
-
-- display_hp — affichage CDC200/DSI 480×800 RGB565, barre animée toutes les 500 ms, UART « DISPLAY frame <n> » — HP
-- load_loop_hp — charge cyclique 10→90 % sur 1 s simulée, veille WFI entre les tours — HP
-- load_loop_he — charge cyclique 10→90 % (déphasée) sur 1 s simulée, veille WFI entre les tours — HE
+- dual_core_mhu_hp — ping-pong MHU ×100 avec le HE, UART « PONG 100 » à la fin — HP
+- dual_core_mhu_he — répond PONG n à chaque PING n du HP (pas de sortie UART propre) — HE
 
 ## Tester la parité sur la vraie carte
 

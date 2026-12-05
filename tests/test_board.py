@@ -391,3 +391,31 @@ def test_display_section(brd: B.Board) -> None:
     for k in ("controller", "dsi", "panel", "framebuffer", "touch"):
         assert d[k].get("source"), k
     assert brd.to_dict()["display"]["panel"]["controller"] == "ILI9806E"
+
+
+def test_itcm_alias_and_new_peripherals(brd: B.Board) -> None:
+    for core, name in (("m55_hp", "itcm_hp_alias"), ("m55_he", "itcm_he_alias")):
+        r = brd.region_at(0x01000000, core)
+        assert r is not None and r.name == name and r.size == 0x40000 and r.local
+        other = brd.region_at(0x01000000, "m55_he" if core == "m55_hp" else "m55_hp")
+        assert other is not None and other.name != name  # chaque cœur a son alias local
+    repl = B.generate_repl(brd)
+    assert "0x01000000" in repl and "sysbus 0x01000000" not in repl
+    by = {p.name: p for p in brd.peripherals}
+    assert (by["hwsem0"].base, by["hwsem0"].size) == (0x4902E000, 0xC)
+    for n, base in (("gpio4", 0x49004000), ("gpio6", 0x49006000), ("gpio7", 0x49007000),
+                    ("lpgpio", 0x42002000)):
+        assert (by[n].base, by[n].size) == (base, 0x78)
+    assert (by["dma0_sec"].base, by["dma0_sec"].size) == (0x49080000, 0x1000)
+    assert all(p.source for p in by.values())
+
+
+def test_atoc_profile_aidge(brd: B.Board) -> None:
+    assert brd.slot("m55_hp").base == 0x80200000  # défaut inchangé
+    b2 = brd.with_profile("aidge_single_image")
+    s = b2.slot("m55_hp")
+    assert (s.base, s.size) == (0x80008000, 0x477000) and s.source
+    assert b2.slot("m55_hp", "ospi").base == 0xC0200000  # les slots non remplacés restent
+    assert brd.with_profile(None) is brd
+    with pytest.raises(KeyError):
+        brd.with_profile("inconnu")
