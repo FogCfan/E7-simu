@@ -29,6 +29,7 @@ import sys
 from pathlib import Path
 
 from . import board as board_mod
+from .i18n import CodedError, tr
 from . import toolchain
 
 REPO_ROOT = toolchain.REPO_ROOT
@@ -40,7 +41,7 @@ _MEM_HEADER = re.compile(r"^\s*Memory region\s+Used Size", re.I)
 _MEM_ROW = re.compile(r"^\s*\w[\w ]*:\s+\S+ ?\w*\s+\S+ ?\w*\s+[\d.]+%")
 
 
-class BuildError(Exception):
+class BuildError(CodedError, Exception):
     """Erreur d'usage ou d'environnement (code 2)."""
 
 
@@ -48,7 +49,7 @@ class BuildError(Exception):
 # Utilitaires
 # ---------------------------------------------------------------------------------------------
 def _err(msg: str) -> None:
-    print(f"erreur : {msg}", file=sys.stderr)
+    print(tr("cli.error", msg=msg), file=sys.stderr)
 
 
 def _exe(name: str) -> str:
@@ -108,8 +109,7 @@ _LONG_PATH_WARN = 110
 
 def _warn_long_path(out_root: Path) -> None:
     if sys.platform.startswith("win") and len(str(out_root)) > _LONG_PATH_WARN:
-        print(f"attention : dossier de sortie long ({len(str(out_root))} car.) : sous Windows, gcc risque d'échouer "
-              f"à écrire les .su (MAX_PATH 260). Utiliser un --out-dir court.", file=sys.stderr)
+        print(tr("build.long_path", n=len(str(out_root))), file=sys.stderr)
 
 
 def _finalize(out_root: Path, tmp_dir: Path, elf: Path, map_candidates: list[Path]) -> Path:
@@ -175,20 +175,18 @@ def select_context(sol: Path, core: str, build_type: str, project: str | None, b
         if str(t.get("device", "")).upper().endswith(suffix.upper()) and soc.upper() in str(t.get("device", "")).upper()
     ]
     if not candidates:
-        raise BuildError(f"aucun target-type de {sol.name} ne vise {soc}{suffix} (device lu dans target-types)")
+        raise BuildError("build.no_target", sol=sol.name, soc=soc, suffix=suffix)
     if len(candidates) > 1:
-        raise BuildError(f"target-type ambigu pour {core} dans {sol.name} : {candidates}")
+        raise BuildError("build.ambiguous_target", core=core, sol=sol.name, candidates=candidates)
 
     projects = [Path(p["project"]).name[: -len(".cproject.yml")] for p in data.get("projects", []) or [] if "project" in p]
     if project is None:
         if len(projects) == 1:
             project = projects[0]
         else:
-            raise BuildError(
-                f"{sol.name} contient plusieurs projets {projects} : préciser '{sol.name}#<projet>'"
-            )
+            raise BuildError("build.multi_projects", sol=sol.name, projects=projects)
     elif projects and project not in projects:
-        raise BuildError(f"projet {project!r} absent de {sol.name} (projets : {projects})")
+        raise BuildError("build.project_absent", project=project, sol=sol.name, projects=projects)
     return f"{project}.{build_type}+{candidates[0]}"
 
 
@@ -213,13 +211,13 @@ def _build_csolution(sol: Path, project: str | None, core: str, build_type: str,
     code, out = _run(cmd, sol.parent, env)
     if code != 0:
         print(out)
-        _err(f"cbuild a échoué (code {code}) pour le contexte {ctx}")
+        _err(tr("build.cbuild_failed", code=code, ctx=ctx))
         return FAIL
     elfs = [p for p in (out_root / "out").rglob("*.elf")] if (out_root / "out").is_dir() else []
     elf = _newest(elfs)
     if elf is None:
         print(out)
-        _err(f"cbuild a réussi mais aucun .elf sous {out_root / 'out'}")
+        _err(tr("build.cbuild_no_elf", path=out_root / "out"))
         return FAIL
     for ln in memory_usage(out):
         print(ln)
@@ -249,13 +247,13 @@ def _build_cmake(src: Path, core: str, build_type: str, out_dir: Path, env: dict
         code, out = _run(cmd, src, env)
         if code != 0:
             print(out)
-            _err(f"cmake {'--build' if '--build' in cmd else 'configure'} a échoué (code {code})")
+            _err(tr("build.cmake_failed", step="--build" if "--build" in cmd else "configure", code=code))
             return FAIL
     elfs = list(tmp.rglob("*.elf"))
     elf = _newest([p for p in elfs if "CMakeFiles" not in p.parts])
     if elf is None:
         print(out)
-        _err(f"build réussi mais aucun .elf sous {tmp}")
+        _err(tr("build.no_elf", path=tmp))
         return FAIL
     for ln in memory_usage(out):
         print(ln)
@@ -281,15 +279,14 @@ def main(target: str, core: str | None = None, build_type: str = "debug", out_di
         b = board_mod.load()
         core = core or "m55_hp"
         if not b.core(core).executable:
-            raise BuildError(f"le cœur {core} n'est pas une cible de build (cibles : "
-                             f"{[c.id for c in b.cores if c.executable]})")
+            raise BuildError("build.core_not_target", core=core, targets=[c.id for c in b.cores if c.executable])
         if build_type not in ("debug", "release"):
-            raise BuildError(f"build_type invalide : {build_type!r} (debug|release)")
+            raise BuildError("build.invalid_type", build_type=build_type)
         path, proj = _split_target(str(target))
         sol = find_csolution(path)
         is_cmake = sol is None and path.is_dir() and (path / "CMakeLists.txt").is_file()
         if sol is None and not is_cmake:
-            raise BuildError(f"{path} : ni .csolution.yml, ni dossier de projet, ni CMakeLists.txt")
+            raise BuildError("build.not_project", path=path)
         needed = ["arm-none-eabi-gcc"] + (["cmake", "ninja"] if is_cmake else ["cbuild", "csolution"])
         res = {r["name"]: r for r in toolchain.doctor()}
         if not is_cmake:
@@ -297,20 +294,20 @@ def main(target: str, core: str | None = None, build_type: str = "debug", out_di
         missing = [n for n in needed if not res.get(n, {}).get("found")]
         if missing:
             for n in missing:
-                _err(f"{n} manquant : {res.get(n, {}).get('hint', '')}")
+                _err(tr("build.tool_missing", name=n, hint=res.get(n, {}).get("hint", "")))
             return ENV_ERR
         env = toolchain.env()
         if is_cmake:
             if not CMAKE_TOOLCHAIN_FILE.is_file():
-                raise BuildError(f"toolchain file introuvable : {CMAKE_TOOLCHAIN_FILE}")
+                raise BuildError("build.toolchain_file", path=CMAKE_TOOLCHAIN_FILE)
             return _build_cmake(path, core, build_type, Path(out_dir), env)
         sol_path, implicit = sol
         return _build_csolution(sol_path, proj or implicit, core, build_type, Path(out_dir), env)
     except BuildError as e:
-        _err(str(e))
+        _err(e.localized() if hasattr(e, "localized") else str(e))
         return ENV_ERR
     except (KeyError, OSError) as e:
-        _err(str(e))
+        _err(e.localized() if hasattr(e, "localized") else str(e))
         return ENV_ERR
 
 
@@ -353,23 +350,23 @@ def build_source(main_c: str | Path, core: str, name: str | None = None, out_dir
         b = board_mod.load()
         core = core.lower()
         if core not in ("m55_hp", "m55_he") or not b.core(core).executable:
-            raise BuildError(f"cœur non supporté : {core!r} (m55_hp|m55_he)")
+            raise BuildError("build.core_unsupported", core=core)
         src_file = Path(main_c)
         text = src_file.read_text(encoding="utf-8", errors="replace") if src_file.is_file() else str(main_c)
         name = sanitize_name(name or (src_file.stem if src_file.is_file() and src_file.stem != "main" else None))
         root = Path(out_dir).resolve()
         work = (root / name).resolve()
         if work.parent != root:  # garde-fou : rien ne sort de out_dir
-            raise BuildError(f"nom de projet refusé : {name!r}")
+            raise BuildError("build.name_refused", name=name)
         tpl_proj = "hello_" + core[-2:]
         ex = REPO_ROOT / "examples"
         if not (ex / tpl_proj).is_dir():
-            raise BuildError(f"projet modèle introuvable : {ex / tpl_proj}")
+            raise BuildError("build.template_missing", path=ex / tpl_proj)
         res_tools = {r["name"]: r for r in toolchain.doctor()}
         missing = [n for n in ["arm-none-eabi-gcc", "cbuild", "csolution"] + [n for n in res_tools if n.startswith("pack ")]
                    if not res_tools.get(n, {}).get("found")]
         if missing:
-            raise BuildError("outils manquants : " + ", ".join(missing))
+            raise BuildError("build.tools_missing", tools=", ".join(missing))
 
         if work.exists():
             shutil.rmtree(work)
@@ -401,4 +398,6 @@ def build_source(main_c: str | Path, core: str, name: str | None = None, out_dir
                 res.update(ok=True, elf=str(elf), su_dir=str(elf.parent / "su") if (elf.parent / "su").is_dir() else None)
     except (BuildError, KeyError, OSError) as e:
         res["log"] = f"{res['log']}\n{e}".strip()
+        if getattr(e, "code", None):  # erreur d'environnement / de nom : code i18n pour l'interface
+            res["code"], res["params"] = e.code, dict(getattr(e, "params", {}))
     return res

@@ -5,6 +5,7 @@
 #   WORKER_PORT: port TCP local du worker (e7twin.npu_exec.worker, voir WorkerClient.start)
 #   MEMS       : [(debut, fin)] des mémoires globales (MRAM, SRAM...) : borne la taille des régions lues
 #   ARENA_MAX  : taille maximale lue pour la région 1 (arena TFLM, 2 Mio sur le SDK AIDGE)
+#   NPU_CORE   : cœur propriétaire ('m55_hp' / 'm55_he'), pour le journal NPU_JOB
 #   NVIC, IRQ_NUMBER : nom du NVIC local (ex. 'nvic_hp') et ligne (55) ; OnGPIO comme e7_mhu.py
 # Protocole : texte en lignes, trame = longueur uint32 grand-boutiste (voir e7twin/npu_exec/worker.py).
 # Approximation : le job s'exécute de façon synchrone dans l'écriture de CMD ; STATUS/IRQ montent tout de suite
@@ -72,6 +73,10 @@ def _regions(base):
     return out
 
 
+def _now_us():
+    return int(self.GetMachine().LocalTimeSource.ElapsedVirtualTime.TotalMicroseconds)
+
+
 def _irq(level):
     self.GetMachine()['sysbus.' + NVIC].OnGPIO(IRQ_NUMBER, level)
 
@@ -108,11 +113,12 @@ def _run_job():
     lines = resp.split('\n')
     if not lines[0].startswith('OK '):
         self.ErrorLog('Ethos-U55 : job refuse par le worker : %s' % lines[0])
-        return False, 0
+        return False, 0, 0, 0.0
     for ln in lines[1:]:
         _, a, b = ln.split(' ')
         _write_mem(int(a, 16), Convert.FromBase64String(b))
-    return True, int(lines[0].split(' ')[1])
+    f = lines[0].split(' ')
+    return True, int(f[1]), (int(f[2]) if len(f) > 2 else 0), (float(f[3]) if len(f) > 3 else 0.0)
 
 
 if request.IsInit:
@@ -145,11 +151,15 @@ else:
                 _st['status'] &= ~ST_IRQ_RAISED
                 _irq(False)
             if v & 0x1:                       # transition_to_running : lance le job
+                t_start = _now_us()
                 try:
-                    ok, cyc = _run_job()
+                    ok, cyc, nops, rms = _run_job()
                 except Exception as e:
                     self.ErrorLog('Ethos-U55 : echec du job (%s)' % e)
-                    ok, cyc = False, 0
+                    ok, cyc, nops, rms = False, 0, 0, 0.0
+                # journal relu par e7twin.sim (NPU_JOB) ; t_end = IRQ de fin (le job est synchrone : temps virtuel nul)
+                self.InfoLog('NPU_JOB core=%s t_start_us=%d t_end_us=%d ok=%d ops=%d real_ms=%.1f cycles=%d' % (
+                    NPU_CORE, t_start, _now_us(), 1 if ok else 0, nops, rms, cyc))
                 _st['cycles'] += cyc
                 if ok:
                     _st['status'] = ST_IRQ_RAISED | ST_CMD_END

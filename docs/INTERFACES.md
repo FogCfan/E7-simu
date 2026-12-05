@@ -262,7 +262,7 @@ Un échantillon diffusé ≈ 10 Hz. Forme JSON :
     "m55_he": {"load_pct": 4.0,  "mips": 6.4,   "wfi_pct": 96.0}
   },
   "memory": {
-    "dtcm_hp": {"static_bytes": 40960, "watermark_bytes": 52224, "size": 1048576}
+    "dtcm_hp": {"static_bytes": 40960, "watermark_bytes": 52224, "size": 1048576, "stack_size_bytes": 8192}
   },
   "events": [
     {"t": 1.2031, "kind": "mhu", "core": "m55_hp", "detail": "doorbell ch0 -> m55_he"}
@@ -274,6 +274,9 @@ Un échantillon diffusé ≈ 10 Hz. Forme JSON :
   `mips` = instructions de la fenêtre / durée virtuelle / 1e6. Hypothèse **CPI = 1** (approximation,
   à afficher comme telle). Les A32 sont absents de `cores` en v1.
 - `memory` : clés = `Region.name` du modèle de carte. `watermark_bytes` peut être `null` si non mesuré.
+  `stack_size_bytes` (optionnel, absent si inconnu) = SP initial − `__StackLimit`, lu par `SimSource` : taille réelle de
+  l'espace de pile du cœur qui y est exécuté. Présent seulement si la pile a été peinte ; sinon le consommateur retombe
+  sur `taille de région − statique`.
 - `events[].kind` : `"mhu" | "fault" | "unmapped" | "uart"` ; `t` en secondes virtuelles ;
   `detail` : texte libre lisible.
 - Côté Python : dataclass `metrics.Sample` avec `to_dict()` produisant exactement cette forme.
@@ -484,3 +487,77 @@ def main(model: str, npu: str | None = None, out_dir: str = "reports") -> int: .
   accepte (introspection). Une option ignorée avec une vraie valeur est signalée sur stderr.
 - Si le module ou `main` manque : « non implémenté » et code 2.
 - `serve` : `--fake` est transmis tel quel (`fake=False` par défaut côté CLI = simulation Renode).
+
+## Récap (agent 05) — `e7twin/recap.py`
+
+Enregistre une simulation et en tire un dossier rejouable + une analyse. L'enregistreur vit dans le hub du serveur
+(tick 10 Hz) : depuis le chargement d'une image (`POST /api/sim/load`, `reset`, état `stopped`) il garde tous les
+`Sample.to_dict()` (≤ 200 000), lignes UART (≤ 200 000), événements (≤ 100 000), jobs NPU (≤ 100 000) et au plus 300
+images d'écran (≤ 1 par seconde simulée, ≥ 2 s réelles d'écart, seulement si le tampon a changé). Dépassement :
+`recap.json.truncated` liste les flux coupés.
+
+| Route | Réponse |
+|---|---|
+| `POST /api/recap` | 409 si rien de chargé ou si l'état n'est pas `paused` ; sinon `{id, path}` (chemin absolu) |
+| `GET /api/recaps` | `[{id, program, created, duration_virtual_s, cores, path}]`, plus récent d'abord |
+| `GET /api/recaps/{id}` | `{recap, summary}` (contenu de `recap.json` et `summary.json`) |
+| `GET /api/recaps/{id}/data` | `{samples, uart, events, npu, frames}` ; `frames` = noms `<t_ms>.png` triés |
+| `GET /api/recaps/{id}/frames/{t_ms}.png` | PNG ; 404 pour tout nom hors `^[0-9]+\.png$` ou id hors `^[A-Za-z0-9_.-]+$` |
+
+Dossier `recaps/<programme>_<AAAAMMJJ-HHMMSS>/` (racine du dépôt, `RECAPS_DIR`, ignoré par git) :
+`recap.json` (id, program, images{cœur:{path,sha256}}, cores, options, duration_virtual_s, duration_real_s,
+e7twin_version, board, created, truncated, files{compteurs}, `fidelite`), `samples.jsonl`, `uart.jsonl`
+(`{core,uart,t,text}`), `events.jsonl` (`{t,kind,core,detail}`), `npu.jsonl` (seulement s'il y a des jobs :
+`{core,t_start,t_end,…}`), `frames/<t_virtuel_ms>.png`, `summary.json`.
+
+`summary.json` : `cores{id:{image,load_mean_pct,load_max_pct,load_p95_pct,wfi_mean_pct,samples}}`,
+`memory{région:{size,static_bytes,peak_bytes,peak_pct}}`, `stack{région:{watermark_bytes,available_bytes,pct}}` (bilan de pile : régions alias ignorées ; `available_bytes` = `stack_size_bytes` si connu, sinon taille de région − statique),
+`npu{available, jobs, jobs_per_virtual_s, ops_mean, worker_real_ms_mean, cores{id:{mêmes champs}}, duree_virtuelle_fidele}`
+ou `npu{available:false, jobs:0, raison}`. Pas de `busy_s` ni `busy_pct` : la durée virtuelle d'un job n'est pas fidèle.
+`constats[{niveau: bloquant|ameliorable|non_utilise, sujet, detail, valeur, unite, …}]` : `valeur` est un nombre ou `null` ;
+`unite` vaut `"%"`, `"s"`, `"acces"`, `"regions"`, `"jobs"` ou `null`. Les régions mémoire inutilisées sont regroupées
+dans un seul constat `sujet: "memoire:non_utilise"` avec le champ `regions` (liste), `valeur` = nombre de régions.
+Règles et seuils : docstring et constantes de `e7twin/recap.py`. NPU : `Session.npu_jobs()` / `SimSource.npu_jobs()` (drain, lecture incrémentale du log Renode, ligne `NPU_JOB`) →
+un job de `npu.jsonl` = `{core, t_start, t_end, ok, ops, real_ms, cycles_placeholder, duree_virtuelle_fidele}` : le job est synchrone, `t_end - t_start` ≈ 0
+(pas la durée sur carte, `duree_virtuelle_fidele: false`) ; `real_ms` = temps dans le worker hôte ; `cycles_placeholder` = placeholder du worker (2000 par op + 1 par 8 o de DMA). Pas d'estimation Vela jointe.
+
+
+## Guides (agent 05) — `e7twin/server.py`
+
+Liste blanche fixe `GUIDES` (id -> fichier `docs/*.md`, titre) ; aucun chemin ne vient de la requête.
+
+- `GET /api/guide` -> `[{id, title, available}]` (`available` = fichier présent). Ids : `programme` (`docs/GUIDE_PROGRAMME.md`), `aidge` (`docs/GUIDE_AIDGE.md`).
+- `GET /api/guide/{id}` -> `{id, title, markdown}` (UTF-8) ; 404 si l'id est inconnu ou le fichier absent.
+
+## i18n serveur (agent 05) — `e7twin/i18n.py`
+
+Catalogues `fr`/`en`/`zh` (source unique des textes produits par le serveur, gabarits `str.format`, mêmes `{param}` dans les 3 langues). `t(code, lang, **params)` : repli `fr` puis code brut. `detect_lang(opt)` : `--lang` > `E7TWIN_LANG` > langue système > `en` ; `force_utf8()` pour la console Windows (utilisés par la CLI au lot B).
+
+- **Erreurs HTTP** : corps `{code, params, message, detail}`. `message` = `detail` = texte français (compatibilité : `web/app.js` lit `detail`). Codes stables `snake.case` (`recap.not_paused`, `upload.too_large`, `program.unknown`…). Une erreur non migrée (404 de route…) porte `code: "http.error"`, `params: {status}`. Le code `generic.detail` (`{msg}`) enveloppe un texte venant d'un module sous-jacent (non traduit).
+- **Récap** : chaque constat gagne `code` + `params` (`recap.core.idle`, `recap.stack.block`, `recap.mem.unused`…) ; `detail` (FR) est conservé. `meta.fidelite_codes` = `{clé: {code: "fidelity.<clé>", params}}` pour `mode`, `charge`, `npu`, `mpu`, `pile` (`fidelite` garde les textes FR). Les anciens récaps n'ont pas ces champs : retomber sur `detail` / le texte.
+- **Événements** (WS et `events.jsonl`) : `code` + `params` en plus de `detail` (`event.mhu`, `event.fault`, `event.unmapped`, `event.mhu_fake`).
+- **`GET /api/i18n[?lang=fr|en|zh]`** -> `{langs, catalog: {lang: {code: gabarit}}}` ; 422 si `lang` inconnu. L'interface interpole `{param}` (les `!r` du gabarit = repr Python : à rendre comme `'valeur'`).
+- **Guides** : `GET /api/guide` -> `[{id, title, available, langs}]` (`langs` = parmi `fr`,`en`,`zh` ceux dont le fichier existe : `X.md`, `X.en.md`, `X.zh.md`). `GET /api/guide/{id}?lang=` -> `{id, title, lang, markdown}`, `lang` = langue réellement servie (repli `fr`).
+
+### Lot B — CLI, `check` et erreurs de modules (agent 05)
+
+- **CLI** : `--lang fr|en|zh` (sinon `E7TWIN_LANG`, sinon langue du système, sinon `en`) ; les `help=` typer sont évalués à l'import, la langue est donc lue dans `sys.argv`/l'environnement avant la construction de l'app. UTF-8 forcé sur la console.
+- **Rapport `check`** : chaque règle de `to_dict()` gagne `code` (= `check.title.<id>`, titre traduisible) et `params` (`{verdict, measured, limit}`). La synthèse se compose avec `check.summary` + `check.verdict.<PASS|WARN|FAIL|SKIP>` ; `message` (détail) reste en **français** dans le JSON/HTML.
+- **Erreurs de modules** : `SimError`, `BuildError`, `PackageError`, `NpuError` dérivent de `i18n.CodedError` (`raise X("code", **params)` ; `str(e)` = FR ; `e.code`, `e.params`, `e.localized(lang)`). Le serveur les renvoie avec leur vrai `code` (`sim.*`, `build.*`, `pkg.*`, `npu.*`) au lieu de `generic.detail`.
+
+### Lot D — codes ajoutés aux réponses du serveur (agent 05)
+
+Chaque champ de code s'ajoute à côté du texte français existant, qui reste présent (compatibilité) ; l'interface traduit `code` + `params` via les catalogues `e7twin/i18n_msgs.py`.
+
+| Réponse | Champ(s) de code |
+|---|---|
+| `GET /api/guide`, `GET /api/guide/{id}` | `title_code` = `guide.title.<id>` |
+| `GET /api/examples` | `desc_code` = `example.desc.<nom>`, ou `null` si absent du catalogue |
+| `status` (`/api/sim/status` et WebSocket) | `cores_code` = `{core: "state.not_run" \| "state.no_image"}` ; en cas d'exception du thread de simulation : `code="sim.thread_error"`, `params {type, msg}` |
+| `GET /api/profile/{core}` | `code` + `params` : `profile.no_image {core}`, `profile.read_failed {error}`, `profile.no_data` ; cœur inconnu : 404 `core.unknown {core}` |
+| `POST /api/build/source` | `code` + `params` repris du `BuildError` |
+| Import d'ELF (`/api/upload`) | `elf.not_elf`, `elf.not_arm32`, `elf.bad_machine {machine, expected}` ; `core.not_executable {core}` levé par `CodedValueError` (`e7twin/i18n.py`) |
+| Interface | `label.npu_of {core}` (code d'interface, pas un champ de réponse) |
+| Règles de `check` (en cours, agent 05 ; non encore présent dans le code) | `detail_code` = `check.detail.<id>.<variante>` et `detail_params` |
+
+Les erreurs HTTP ont le corps `{code, params, message, detail}` (`message` = `detail` = français).

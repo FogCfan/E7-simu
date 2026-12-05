@@ -13,7 +13,8 @@ from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse, Response
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -31,6 +32,8 @@ class _NoCacheStatic(StaticFiles):
         resp.headers["Cache-Control"] = "no-cache"
         return resp
 
+from . import i18n
+from . import recap as recap_mod
 from .metrics import FakeSource, MetricsSource
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -55,6 +58,12 @@ IMAGE_DIRS = {"examples": EXAMPLES_DIR, "spike": SPIKE_DIR, "uploads": UPLOAD_DI
 MAX_UPLOAD = 32 * 1024 * 1024
 MAX_SOURCE = 1024 * 1024
 _EM_ARM = 40
+RECAPS_DIR = ROOT / "recaps"  # dossiers `<programme>_<AAAAMMJJ-HHMMSS>/` écrits par POST /api/recap
+# Guides servis à l'interface : liste blanche id -> (fichier, titre par défaut) ; aucun chemin ne vient de la requête
+GUIDES: dict[str, tuple[Path, str]] = {
+    "programme": (ROOT / "docs" / "GUIDE_PROGRAMME.md", "Importer et simuler un programme"),
+    "aidge": (ROOT / "docs" / "GUIDE_AIDGE.md", "Exemple : compiler le SDK AIDGE (mobilenetv2)"),
+}
 REPORTS_DIR = ROOT / "reports"  # rapports `<stem>.npu.json` écrits par `e7twin npu`
 UART_HISTORY = 200 # dernières lignes conservées par UART
 WEB_DIR = ROOT / "web"
@@ -86,6 +95,25 @@ class PresetSaveBody(BaseModel):
     core: str | None = None
 
 
+class ApiError(HTTPException):
+    """Erreur HTTP à code stable : corps `{code, params, message, detail}`. `message` = `detail` = texte français
+    (compatibilité) tiré du catalogue `i18n` ; l'interface traduit `code` + `params`."""
+
+    def __init__(self, status_code: int, code: str, **params: Any) -> None:
+        self.code = code
+        self.params = {k: (v if isinstance(v, (int, float, str, bool, list, dict, type(None))) else str(v))
+                       for k, v in params.items()}
+        super().__init__(status_code, i18n.t(code, "fr", **params))
+
+
+def _api_err(status: int, e: BaseException) -> ApiError:
+    """ApiError depuis une exception de module : code i18n de l'exception (`CodedError`) sinon texte brut."""
+    code = getattr(e, "code", None)
+    if code:
+        return ApiError(status, code, **getattr(e, "params", {}))
+    return ApiError(status, "generic.detail", msg=str(e))
+
+
 class LoadBody(BaseModel):
     core: str
     path: str
@@ -112,7 +140,7 @@ def _under(path: str, base: Path) -> Path:
     p = Path(path)
     p = (p if p.is_absolute() else ROOT / p).resolve()
     if not p.is_relative_to(base.resolve()):
-        raise HTTPException(400, f"chemin refusé (hors de {base.name}/) : {path!r}")
+        raise ApiError(400, "path.refused", base=base.name, path=path)
     return p
 
 
@@ -318,20 +346,22 @@ def list_examples() -> list[dict]:
                         cores.append(c)
         if not cores:  # nom en *_hp / *_he sans cœur dans le README
             cores = [c for c, tag in _CORE_TAGS if name.endswith("_" + tag)]
+        dc = f"example.desc.{name}"
         out.append({"name": name, "cores": sorted(cores), "description": e["description"],
+                    "desc_code": dc if dc in i18n.CATALOG["fr"] else None,
                     "elf": next(iter(elfs.values()), None), "elfs": elfs, "built": bool(elfs)})
     return out
 
 
-def _check_elf_header(data: bytes) -> str | None:
-    """Message d'erreur, ou None si `data` ressemble à un ELF 32 bits little-endian ARM."""
-    if len(data) < 20 or data[:4] != b"\x7fELF":
-        return "fichier refusé : ce n'est pas un ELF (magic 7F 45 4C 46 absent)"
+def _check_elf_header(data: bytes) -> tuple[str, dict] | None:
+    """`(code i18n, params)` du refus, ou None si `data` ressemble à un ELF 32 bits little-endian ARM."""
+    if len(data) < 20 or data[:4] != b"ELF":
+        return "elf.not_elf", {}
     if data[4] != 1 or data[5] != 1:
-        return "ELF refusé : il faut un ELF 32 bits little-endian (Cortex-M)"
+        return "elf.not_arm32", {}
     machine = int.from_bytes(data[18:20], "little")
     if machine != _EM_ARM:
-        return f"ELF refusé : machine {machine} (attendu {_EM_ARM} = ARM)"
+        return "elf.bad_machine", {"machine": machine, "expected": _EM_ARM}
     return None
 
 
@@ -344,6 +374,7 @@ class _Hub:
         self._last_state: str | None = None
         self._last_sample = None
         self.uart_hist: dict[str, collections.deque] = {}
+        self.rec = recap_mod.Recorder()
 
     def publish(self, msg: dict) -> None:
         for q in list(self.clients):
@@ -356,25 +387,44 @@ class _Hub:
     def tick(self) -> None:
         src = self.source
         sample = src.sample()
-        for line in src.uart_lines()[-UART_PER_TICK:]:  # accéléré : ne pas saturer le WebSocket
+        st = src.status()
+        state = st.get("state")
+        rec = self.rec
+        if state == "stopped":  # chargement / remise à zéro : le récap repart de zéro
+            rec.reset()
+        uart = src.uart_lines()
+        evs = src.events()
+        rec.add_uart(uart)
+        rec.add_events(evs)
+        npu_fn = getattr(src, "npu_jobs", None)  # optionnel : jobs Ethos-U (SimSource les expose)
+        if npu_fn:
+            rec.npu_tracked = True
+            rec.add_npu(npu_fn())
+        for line in uart[-UART_PER_TICK:]:  # accéléré : ne pas saturer le WebSocket
             self.uart_hist.setdefault(line["uart"], collections.deque(maxlen=UART_HISTORY)).append(line)
             self.publish({"type": "uart", **line})
-        for ev in src.events()[-EVENTS_PER_TICK:]:
+        for ev in evs[-EVENTS_PER_TICK:]:
             self.publish({"type": "event", "data": ev})
         if sample is not self._last_sample:  # une source lente (SimSource) ne republie pas le même sample
             self._last_sample = sample
-            self.publish({"type": "sample", "data": sample.to_dict()})
-        st = src.status()
-        if st.get("state") != self._last_state:
-            self._last_state = st.get("state")
+            d = sample.to_dict()
+            if state in ("running", "paused") and (d["t_virtual_s"] > 0 or state == "running") and                     not (rec.samples and rec.samples[-1]["t_virtual_s"] == d["t_virtual_s"]):
+                rec.add_sample(d)
+            self.publish({"type": "sample", "data": d})
+        if state != self._last_state:
+            self._last_state = state
             self.publish({"type": "status", **st})
 
     async def run(self) -> None:
         while True:
             try:
                 self.tick()
+                t = self.rec.samples[-1]["t_virtual_s"] if self.rec.samples else 0.0
+                if self.rec.frame_due(t, self._last_state == "running"):
+                    await asyncio.to_thread(self.rec.maybe_frame, self.source, t)  # lecture bloquante hors boucle
             except Exception as e:  # ne jamais tuer la boucle de diffusion
-                self.publish({"type": "status", "state": "error", "fake": True, "message": str(e)})
+                self.publish({"type": "status", "state": "error", "fake": True, "message": str(e),
+                              "code": "sim.thread_error", "params": {"type": type(e).__name__, "msg": str(e)}})
             await asyncio.sleep(TICK_S)
 
 
@@ -387,7 +437,7 @@ def _core_from_image(name: str) -> str:
     for suffix, core in (("_hp", "m55_hp"), ("_he", "m55_he")):
         if stem.endswith(suffix):
             return core
-    raise HTTPException(400, f"cœur non déductible du nom {name!r} (attendu : *_hp / *_he)")
+    raise ApiError(400, "core.undeducible_name", name=name)
 
 
 def _deduce_core(path: Path) -> str | None:
@@ -416,15 +466,15 @@ def _resolve_image(image: str) -> Path:
     """`examples/hello_hp`, `spike/hello_hp` ou nom nu (examples d'abord, puis spike)."""
     parts = image.split("/")
     if len(parts) > 2 or not all(_IMAGE_RE.match(x) and not x.startswith(".") for x in parts):
-        raise HTTPException(400, "nom d'image invalide")
+        raise ApiError(400, "image.invalid_name")
     if len(parts) == 2 and parts[0] == "uploads" and _read_link(parts[1]) is not None:
         tgt = _link_target(parts[1])
         if tgt is None:
-            raise HTTPException(404, f"programme lié introuvable sur le disque : {parts[1]!r}")
+            raise ApiError(404, "image.linked_missing", name=parts[1])
         return tgt
     if len(parts) == 2:
         if parts[0] not in IMAGE_DIRS:
-            raise HTTPException(404, f"dossier inconnu : {parts[0]!r} (connus : {sorted(IMAGE_DIRS)})")
+            raise ApiError(404, "image.folder_unknown", folder=parts[0], known=sorted(IMAGE_DIRS))
         folders = [IMAGE_DIRS[parts[0]]]
     else:
         folders = list(IMAGE_DIRS.values())
@@ -432,7 +482,7 @@ def _resolve_image(image: str) -> Path:
     for f in folders:
         if (f / name).is_file():
             return f / name
-    raise HTTPException(404, f"image inconnue : {image!r} (connues : {[i['id'] for i in list_images()]})")
+    raise ApiError(404, "image.unknown", image=image, known=[i['id'] for i in list_images()])
 
 
 def _run_build_all(projects: list[str]) -> tuple[int, str]:
@@ -477,9 +527,10 @@ def _board_cmd(elf: Path) -> str | None:
         return None
 
 
-def create_app(source: MetricsSource, reports_dir: Path | None = None) -> FastAPI:
+def create_app(source: MetricsSource, reports_dir: Path | None = None, recaps_dir: Path | None = None) -> FastAPI:
     hub = _Hub(source)
     rdir = Path(reports_dir) if reports_dir is not None else REPORTS_DIR
+    cdir = Path(recaps_dir) if recaps_dir is not None else RECAPS_DIR
 
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -495,6 +546,17 @@ def create_app(source: MetricsSource, reports_dir: Path | None = None) -> FastAP
                 await asyncio.to_thread(close)
 
     app = FastAPI(title="E7 Twin", lifespan=lifespan)
+
+    @app.exception_handler(StarletteHTTPException)  # parent de fastapi.HTTPException : couvre aussi les 404 de route
+    async def _http_error(_request: Request, exc: StarletteHTTPException) -> JSONResponse:
+        if isinstance(exc, ApiError):
+            code, params = exc.code, exc.params
+        else:  # erreur non migrée (ex. 404 de route, 422 de validation) : code générique, texte d'origine
+            code, params = "http.error", {"status": exc.status_code}
+        msg = exc.detail if isinstance(exc.detail, str) else i18n.t("http.error", "fr", status=exc.status_code)
+        return JSONResponse({"detail": exc.detail if not isinstance(exc.detail, str) else msg, "code": code,
+                             "params": params, "message": msg}, status_code=exc.status_code,
+                            headers=getattr(exc, "headers", None))
     app.state.source = source
 
     @app.get("/api/board")
@@ -510,12 +572,12 @@ def create_app(source: MetricsSource, reports_dir: Path | None = None) -> FastAP
         path = _resolve_image(image)
         core = _deduce_core(path)
         if core is None:
-            raise HTTPException(400, f"cœur non déductible pour {image!r}")
+            raise ApiError(400, "core.undeducible_image", image=image)
         from . import check
         try:
             return check.run(path, core).to_dict()
         except (ValueError, KeyError) as e:
-            raise HTTPException(422, str(e)) from e
+            raise _api_err(422, e) from e
 
     @app.get("/api/npu")
     def list_npu() -> list[dict]:
@@ -525,14 +587,47 @@ def create_app(source: MetricsSource, reports_dir: Path | None = None) -> FastAP
     @app.get("/api/npu/{stem}")
     def get_npu(stem: str) -> dict:
         if not _IMAGE_RE.match(stem) or ".." in stem:
-            raise HTTPException(404, f"rapport NPU inconnu : {stem!r}")
+            raise ApiError(404, "npu.report_unknown", stem=stem)
         path = rdir / f"{stem}.npu.json"
         if not path.is_file():
-            raise HTTPException(404, f"rapport NPU inconnu : {stem!r}")
+            raise ApiError(404, "npu.report_unknown", stem=stem)
         try:
             return json.loads(path.read_text(encoding="utf-8"))
         except ValueError as e:
-            raise HTTPException(422, f"rapport illisible : {e}") from e
+            raise ApiError(422, "npu.report_unreadable", error=e) from e
+
+    def _guide_variants(path: Path) -> dict[str, Path]:
+        """Langues disponibles d'un guide : `X.md` (fr, référence), `X.en.md`, `X.zh.md`."""
+        v = {"fr": path} if path.is_file() else {}
+        for lg in ("en", "zh"):
+            q = path.with_name(f"{path.stem}.{lg}.md")
+            if q.is_file():
+                v[lg] = q
+        return v
+
+    @app.get("/api/guide")
+    def guide_list() -> list[dict]:
+        return [{"id": k, "title": t, "title_code": f"guide.title.{k}", "available": p.is_file(), "langs": list(_guide_variants(p))}
+                for k, (p, t) in GUIDES.items()]
+
+    @app.get("/api/guide/{guide_id}")
+    def guide_get(guide_id: str, lang: str = "fr") -> dict:
+        ent = GUIDES.get(guide_id)
+        if ent is None or not ent[0].is_file():
+            raise ApiError(404, "guide.unknown", id=guide_id)
+        variants = _guide_variants(ent[0])
+        served = lang if lang in variants else "fr"  # repli sur le français si la langue n'existe pas
+        title = i18n.t(f"guide.title.{guide_id}", served) if served != "fr" else ent[1]
+        title = ent[1] if title.startswith("guide.title.") else title
+        return {"id": guide_id, "title": title, "title_code": f"guide.title.{guide_id}", "lang": served, "markdown": variants[served].read_text(encoding="utf-8")}
+
+    @app.get("/api/i18n")
+    def i18n_catalog(lang: str | None = None) -> dict:
+        """Catalogues des codes serveur (erreurs, constats, limites, événements) : `?lang=` n'en garde qu'une."""
+        if lang is not None and lang not in i18n.LANGS:
+            raise ApiError(422, "generic.detail", msg=f"lang : {'|'.join(i18n.LANGS)}")
+        return {"langs": [lang] if lang else list(i18n.LANGS),
+                "catalog": {lg: i18n.CATALOG[lg] for lg in ([lang] if lang else i18n.LANGS)}}
 
     @app.get("/api/examples")
     def get_examples() -> list[dict]:
@@ -554,7 +649,7 @@ def create_app(source: MetricsSource, reports_dir: Path | None = None) -> FastAP
 
     def _prog_stem(name: str) -> str:
         if not _IMAGE_RE.match(name) or name.startswith(".") or ".." in name:
-            raise HTTPException(400, f"nom de programme invalide : {name!r}")
+            raise ApiError(400, "program.invalid_name", name=name)
         return name
 
     def _core_cached(elf: Path) -> str | None:
@@ -605,9 +700,9 @@ def create_app(source: MetricsSource, reports_dir: Path | None = None) -> FastAP
     def create_link(body: LinkBody) -> dict:
         lp = Path(body.path)
         if not lp.is_absolute():
-            raise HTTPException(422, "chemin absolu attendu")
+            raise ApiError(422, "path.absolute_expected")
         if not lp.exists():
-            raise HTTPException(404, f"chemin introuvable : {body.path!r}")
+            raise ApiError(404, "path.not_found", path=body.path)
         if lp.is_dir():
             kind, elf = "dir", _newest_elf(lp)
             default = lp.name
@@ -615,14 +710,13 @@ def create_app(source: MetricsSource, reports_dir: Path | None = None) -> FastAP
             kind, elf = "file", (lp if lp.suffix.lower() in ELF_EXTS and _is_elf_file(lp) else None)
             default = lp.stem
         if elf is None:
-            raise HTTPException(422, "aucun fichier ELF (.elf/.axf/.out) trouvé" if kind == "dir"
-                                else "fichier .elf/.axf/.out au format ELF attendu")
+            raise ApiError(422, "import.no_elf_dir" if kind == "dir" else "import.no_elf_file")
         name = re.sub(r"[^A-Za-z0-9_.-]", "_", body.name or default).strip("._") or _anon_name()
         lp = lp.resolve()
         existing = _read_link(name)
         if (existing is not None and Path(existing["path"]) != lp) or (
                 existing is None and any((UPLOAD_DIR / f"{name}{s}").exists() for s in (".elf", ".c"))):
-            raise HTTPException(409, f"le nom {name!r} est déjà pris")
+            raise ApiError(409, "program.name_taken", name=name)
         UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
         _link_file(name).write_text(json.dumps({"path": str(lp), "kind": kind}, indent=2), encoding="utf-8")
         return _link_entry(name)
@@ -630,7 +724,7 @@ def create_app(source: MetricsSource, reports_dir: Path | None = None) -> FastAP
     def _preset(stem: str) -> dict:
         elf = _prog_elf(stem)
         if elf is None:
-            raise HTTPException(404, f"programme inconnu : {stem!r}")
+            raise ApiError(404, "program.unknown", name=stem)
         proj = _read_project(elf)
         if proj is not None:
             pj, d = proj
@@ -650,12 +744,12 @@ def create_app(source: MetricsSource, reports_dir: Path | None = None) -> FastAP
         import shutil
         stem = _prog_stem(name)
         if _read_link(stem) is None:
-            raise HTTPException(409, f"{name!r} n'est pas un programme lié")
+            raise ApiError(409, "program.not_linked", name=name)
         elf = _link_target(stem)
         if elf is None:
-            raise HTTPException(404, f"fichier lié introuvable : {name!r}")
+            raise ApiError(404, "link.missing", name=name)
         if body.core not in (None, "m55_hp", "m55_he"):
-            raise HTTPException(422, f"cœur invalide : {body.core!r}")
+            raise ApiError(422, "core.invalid", core=body.core)
         found = _read_project(elf)
         pj = found[0] if found else _project_root(elf) / PROJECT_JSON
         data = dict(found[1]) if found else {}
@@ -682,7 +776,7 @@ def create_app(source: MetricsSource, reports_dir: Path | None = None) -> FastAP
     def program_source(name: str) -> Response:
         src = UPLOAD_DIR / f"{_prog_stem(name)}.c"
         if not src.is_file():
-            raise HTTPException(404, f"pas de source pour {name!r}")
+            raise ApiError(404, "source.none", name=name)
         return Response(src.read_text(encoding="utf-8", errors="replace"), media_type="text/plain; charset=utf-8")
 
     def _simopts_path(stem: str) -> Path:
@@ -723,18 +817,18 @@ def create_app(source: MetricsSource, reports_dir: Path | None = None) -> FastAP
     def get_simopts(name: str) -> dict:
         stem = _prog_stem(name)
         if _prog_elf(stem) is None:
-            raise HTTPException(404, f"programme inconnu : {name!r}")
+            raise ApiError(404, "program.unknown", name=name)
         return _saved_simopts(stem)
 
     @app.put("/api/programs/{name}/simopts")
     def put_simopts(name: str, body: SimOptsBody) -> dict:
         stem = _prog_stem(name)
         if _prog_elf(stem) is None:
-            raise HTTPException(404, f"programme inconnu : {name!r}")
+            raise ApiError(404, "program.unknown", name=name)
         data = body.model_dump(exclude_unset=True)
         ci = data.get("camera_image")
         if ci and not _IMAGE_RE.match(ci) and not str(ci).startswith(("build/", "build\\")):
-            raise HTTPException(422, f"camera_image invalide : {ci!r}")
+            raise ApiError(422, "camera.invalid", value=ci)
         _simopts_path(stem).write_text(json.dumps(data, indent=2), encoding="utf-8")
         return data
 
@@ -749,16 +843,16 @@ def create_app(source: MetricsSource, reports_dir: Path | None = None) -> FastAP
             except Exception:
                 loaded = []
             if tgt is not None and tgt.resolve() in loaded:
-                raise HTTPException(409, f"{stem!r} est chargé dans la simulation")
+                raise ApiError(409, "program.loaded", stem=stem)
             _link_file(stem).unlink(missing_ok=True)
             _simopts_path(stem).unlink(missing_ok=True)
             return {"ok": True}
         files = [UPLOAD_DIR / f"{stem}{s}" for s in (".elf", ".c", ".map")]
         workdir = UPLOAD_DIR / stem
         if not any(f.is_file() for f in files) and not workdir.is_dir():
-            raise HTTPException(404, f"programme inconnu : {name!r}")
+            raise ApiError(404, "program.unknown", name=name)
         if stem in _building:
-            raise HTTPException(409, f"{stem!r} est en cours de compilation")
+            raise ApiError(409, "program.building", stem=stem)
         root = UPLOAD_DIR.resolve()
         try:
             loaded = [Path(p).resolve() for p in (source.status().get("images") or {}).values()]
@@ -766,7 +860,7 @@ def create_app(source: MetricsSource, reports_dir: Path | None = None) -> FastAP
             loaded = []
         for p in loaded:
             if p == (root / f"{stem}.elf") or (root / stem) in p.parents:
-                raise HTTPException(409, f"{stem!r} est chargé dans la simulation")
+                raise ApiError(409, "program.loaded", stem=stem)
         for f in files + [_simopts_path(stem)]:
             f.unlink(missing_ok=True)
         if workdir.is_dir() and workdir.resolve().parent == root:
@@ -776,7 +870,7 @@ def create_app(source: MetricsSource, reports_dir: Path | None = None) -> FastAP
     def _example_projects(name: str) -> tuple[dict, list[str]]:
         ex = next((e for e in list_examples() if e["name"] == name), None)
         if ex is None:
-            raise HTTPException(404, f"exemple inconnu : {name!r}")
+            raise ApiError(404, "example.unknown", name=name)
         import importlib.util
         spec = importlib.util.spec_from_file_location("_e7_build_all", SRC_EXAMPLES_DIR / "build_all.py")
         mod = importlib.util.module_from_spec(spec)
@@ -788,7 +882,7 @@ def create_app(source: MetricsSource, reports_dir: Path | None = None) -> FastAP
             projects = [f"{name}_{c[-2:]}" for c in ex["cores"]]
         missing = [p for p in projects if p not in known]
         if not projects or missing:
-            raise HTTPException(404, f"projet(s) absent(s) de build_all.PROJECTS : {missing or [name]}")
+            raise ApiError(404, "example.projects_missing", missing=missing or [name])
         return ex, projects
 
     @app.post("/api/examples/{name}/build")
@@ -796,7 +890,7 @@ def create_app(source: MetricsSource, reports_dir: Path | None = None) -> FastAP
         ex, projects = _example_projects(name)
         key = f"example:{name}"
         if key in _building:
-            raise HTTPException(409, f"une compilation de l'exemple {name!r} est déjà en cours")
+            raise ApiError(409, "example.build_running", name=name)
         _building.add(key)
         try:
             code, log = await run_in_threadpool(_run_build_all, projects)
@@ -818,12 +912,12 @@ def create_app(source: MetricsSource, reports_dir: Path | None = None) -> FastAP
     async def run_test(name: str) -> dict:
         t = next((e for e in _tests() if e["name"] == name), None)
         if t is None:
-            raise HTTPException(404, f"test inconnu : {name!r}")
+            raise ApiError(404, "test.unknown", name=name)
         if not t["elfs"]:
-            raise HTTPException(409, f"test {name!r} non compilé (POST /api/examples/{name}/build)")
+            raise ApiError(409, "test.not_built", name=name)
         key = f"test:{name}"
         if key in _building:
-            raise HTTPException(409, f"une exécution de {name!r} est déjà en cours")
+            raise ApiError(409, "test.running", name=name)
         core = "m55_hp" if "m55_hp" in t["elfs"] else next(iter(t["elfs"]))
         elf = ROOT / t["elfs"][core]
         _building.add(key)
@@ -833,8 +927,8 @@ def create_app(source: MetricsSource, reports_dir: Path | None = None) -> FastAP
         except Exception as e:
             from . import sim
             if isinstance(e, sim.SimError) and "Renode introuvable" in str(e):
-                raise HTTPException(503, str(e)) from e
-            raise HTTPException(500, f"exécution échouée : {e}") from e
+                raise _api_err(503, e) from e
+            raise ApiError(500, "test.run_failed", error=e) from e
         finally:
             _building.discard(key)
         return {"ok": res["ok"], "name": name, "elf": _shown(elf), "core": core, "sig": res["sig"],
@@ -848,17 +942,17 @@ def create_app(source: MetricsSource, reports_dir: Path | None = None) -> FastAP
                 stem = stem[: -len(ext)]
                 break
         stem = stem.strip("._") or _anon_name()
-        too_big = f"fichier trop gros (max {MAX_UPLOAD // (1024 * 1024)} Mo)"
+        too_big = ApiError(400, "upload.too_large", max_mb=MAX_UPLOAD // (1024 * 1024))
         if int(request.headers.get("content-length") or 0) > MAX_UPLOAD:
-            raise HTTPException(400, too_big)
+            raise too_big
         data = b""
         async for chunk in request.stream():
             data += chunk
             if len(data) > MAX_UPLOAD:
-                raise HTTPException(400, too_big)
+                raise too_big
         err = _check_elf_header(data)
         if err:
-            raise HTTPException(400, err)
+            raise ApiError(400, err[0], **err[1])
         UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
         path = UPLOAD_DIR / f"{stem}.elf"
         path.write_bytes(data)
@@ -888,16 +982,16 @@ def create_app(source: MetricsSource, reports_dir: Path | None = None) -> FastAP
         stem = re.sub(r"[^A-Za-z0-9_.-]", "_", Path(name.replace("\\", "/")).name)
         stem = stem[:-4] if stem.lower().endswith(".npy") else stem
         stem = stem.strip("._") or _anon_name()
-        too_big = f"fichier trop gros (max {MAX_CAMERA // (1024 * 1024)} Mo)"
+        too_big = ApiError(400, "upload.too_large", max_mb=MAX_CAMERA // (1024 * 1024))
         if int(request.headers.get("content-length") or 0) > MAX_CAMERA:
-            raise HTTPException(400, too_big)
+            raise too_big
         data = b""
         async for chunk in request.stream():
             data += chunk
             if len(data) > MAX_CAMERA:
-                raise HTTPException(400, too_big)
+                raise too_big
         if not data.startswith(b"\x93NUMPY"):
-            raise HTTPException(400, "fichier .npy attendu (en-tête NUMPY absent)")
+            raise ApiError(400, "camera.npy_expected")
         CAMERA_DIR.mkdir(parents=True, exist_ok=True)
         path = CAMERA_DIR / f"{stem}.npy"
         path.write_bytes(data)
@@ -906,28 +1000,28 @@ def create_app(source: MetricsSource, reports_dir: Path | None = None) -> FastAP
             w, h, _ = sim.load_camera_image(path)
         except Exception as e:
             path.unlink(missing_ok=True)
-            raise HTTPException(400, f"image caméra refusée : {e}") from e
+            raise ApiError(400, "camera.refused", error=e) from e
         return {"name": stem, "path": _shown(path), "width": w, "height": h}
 
     @app.post("/api/build/source")
     async def build_source_route(request: Request, core: str = "", name: str = "") -> dict:
         from . import build as build_mod
         if core not in ("m55_hp", "m55_he"):
-            raise HTTPException(400, f"cœur invalide : {core!r} (m55_hp|m55_he)")
+            raise ApiError(400, "core.invalid_hp_he", core=core)
         data = b""
         async for chunk in request.stream():
             data += chunk
             if len(data) > MAX_SOURCE:
-                raise HTTPException(400, f"source trop gros (max {MAX_SOURCE // 1024} Ko)")
+                raise ApiError(400, "source.too_big", max_kb=MAX_SOURCE // 1024)
         try:
             text = data.decode("utf-8")
         except UnicodeDecodeError as e:
-            raise HTTPException(400, "le corps doit être du texte UTF-8") from e
+            raise ApiError(400, "source.not_utf8") from e
         if not text.strip():
-            raise HTTPException(400, "corps vide : envoyer le texte de main.c")
+            raise ApiError(400, "source.empty")
         stem = build_mod.sanitize_name(name, default=_anon_name())
         if stem in _building:
-            raise HTTPException(409, f"une compilation de {stem!r} est déjà en cours")
+            raise ApiError(409, "compile.running", stem=stem)
         _building.add(stem)  # boucle asyncio mono-thread : test + ajout atomiques
         try:
             UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
@@ -950,19 +1044,19 @@ def create_app(source: MetricsSource, reports_dir: Path | None = None) -> FastAP
     def check_run(body: CheckRunBody) -> dict:
         elf = _under(body.elf, ROOT / "build")
         if not elf.is_file():
-            raise HTTPException(404, f"ELF introuvable : {body.elf!r}")
+            raise ApiError(404, "elf.not_found", elf=body.elf)
         npu = None
         if body.npu_report:
             npu = _under(body.npu_report, rdir)
             if not npu.is_file():
-                raise HTTPException(404, f"rapport NPU introuvable : {body.npu_report!r}")
+                raise ApiError(404, "npu.report_not_found", report=body.npu_report)
         from . import check, report as report_mod
         try:
             rep = check.run(elf, body.core, npu_report=npu)
         except KeyError as e:
-            raise HTTPException(404, f"cœur inconnu : {body.core!r}") from e
+            raise ApiError(404, "core.unknown", core=body.core) from e
         except ValueError as e:
-            raise HTTPException(422, str(e)) from e
+            raise _api_err(422, e) from e
         _, html = report_mod.write(rep, rdir)
         shown = _shown(html)
         return {**rep.to_dict(), "report_html": shown, "report_url": f"/api/report/{html.name}"}
@@ -970,10 +1064,10 @@ def create_app(source: MetricsSource, reports_dir: Path | None = None) -> FastAP
     @app.get("/api/report/{name}")
     def get_report(name: str) -> FileResponse:
         if not re.fullmatch(r"[A-Za-z0-9_.-]+\.check\.(html|json)", name) or ".." in name:
-            raise HTTPException(404, f"rapport inconnu : {name!r}")
+            raise ApiError(404, "report.unknown", name=name)
         path = rdir / name
         if not path.is_file():
-            raise HTTPException(404, f"rapport inconnu : {name!r}")
+            raise ApiError(404, "report.unknown", name=name)
         return FileResponse(path, media_type="text/html" if name.endswith(".html") else "application/json")
 
     @app.get("/api/uart")
@@ -993,20 +1087,20 @@ def create_app(source: MetricsSource, reports_dir: Path | None = None) -> FastAP
                 raise RuntimeError("vitesse non supportée")
             fn(body.accelerated)
         except RuntimeError as e:
-            raise HTTPException(409, str(e)) from e
+            raise _api_err(409, e) from e
         hub.publish(hub.status_msg())
         return source.status()
 
     @app.post("/api/camera/image")
     async def camera_image(request: Request, name: str = "", w: int = CAMERA_SIZE, h: int = CAMERA_SIZE) -> dict:
         if not (2 <= w <= CAMERA_SIZE and 2 <= h <= CAMERA_SIZE and w % 2 == 0 and h % 2 == 0):
-            raise HTTPException(422, f"w/h invalides : pairs, entre 2 et {CAMERA_SIZE}")
+            raise ApiError(422, "camera.size_invalid", max=CAMERA_SIZE)
         stem = re.sub(r"[^A-Za-z0-9_.-]", "_", Path(name.replace("\\", "/")).name)
         stem = stem[:-4] if stem.lower().endswith(".npy") else stem
         stem = stem.strip("._") or _anon_name()
         raw = await request.body()
         if len(raw) != w * h * 3:
-            raise HTTPException(422, f"corps de {len(raw)} octets, attendu {w * h * 3} (w*h*3 RGB)")
+            raise ApiError(422, "camera.body_size", n=len(raw), expected=w * h * 3)
         bayer = to_bayer_grbg(np.frombuffer(raw, dtype=np.uint8).reshape(h, w, 3), mirror=True)
         CAMERA_DIR.mkdir(parents=True, exist_ok=True)
         path = CAMERA_DIR / f"{stem}.npy"
@@ -1018,20 +1112,20 @@ def create_app(source: MetricsSource, reports_dir: Path | None = None) -> FastAP
     @app.post("/api/camera/live")
     async def camera_live(request: Request, w: int = CAMERA_SIZE, h: int = CAMERA_SIZE) -> dict:
         if not (2 <= w <= CAMERA_SIZE and 2 <= h <= CAMERA_SIZE and w % 2 == 0 and h % 2 == 0):
-            raise HTTPException(422, f"w/h invalides : pairs, entre 2 et {CAMERA_SIZE}")
+            raise ApiError(422, "camera.size_invalid", max=CAMERA_SIZE)
         raw = await request.body()
         if len(raw) != w * h * 3:
-            raise HTTPException(422, f"corps de {len(raw)} octets, attendu {w * h * 3} (w*h*3 RGB)")
+            raise ApiError(422, "camera.body_size", n=len(raw), expected=w * h * 3)
         fn = getattr(source, "set_camera_frame", None)
         if fn is None:
-            raise HTTPException(409, "aucune simulation chargée")
+            raise ApiError(409, "sim.not_loaded")
         bayer = to_bayer_grbg(np.frombuffer(raw, dtype=np.uint8).reshape(h, w, 3), mirror=True)
         try:
             await run_in_threadpool(fn, w, h, bayer.tobytes())
         except RuntimeError as e:
-            raise HTTPException(409, str(e)) from e
+            raise _api_err(409, e) from e
         except ValueError as e:
-            raise HTTPException(422, str(e)) from e
+            raise _api_err(422, e) from e
         _cam_seq[0] += 1
         return {"ok": True, "seq": _cam_seq[0]}
 
@@ -1086,28 +1180,30 @@ def create_app(source: MetricsSource, reports_dir: Path | None = None) -> FastAP
                 cand = CAMERA_DIR / f"{ci}.npy" if _IMAGE_RE.match(ci) else None
             cam = cand if cand is not None and cand.is_file() else _under(ci, ROOT / "build")
             if not cam.is_file():
-                raise HTTPException(404, f"image caméra introuvable : {ci!r}")
+                raise ApiError(404, "camera.image_not_found", name=ci)
             opts["camera_image"] = str(cam)
         try:
             kw = {"options": opts} if opts and hasattr(source, "session_opts") else {}
             source.load(body.core, str(ROOT / lp if not lp.is_absolute() and (ROOT / lp).exists() else lp), **kw)
         except KeyError as e:
-            raise HTTPException(404, str(e.args[0])) from e
+            raise ApiError(404, "core.unknown", core=body.core) from e
         except ValueError as e:
-            raise HTTPException(422, str(e)) from e
+            raise _api_err(422, e) from e
+        hub.rec.reset()  # nouvelle image : le récap repart de zéro
         return {"ok": True}
 
     @app.post("/api/sim/{action}")
     def sim_action(action: str) -> dict:
         fn = {"start": source.start, "pause": source.pause, "reset": source.reset}.get(action)
         if fn is None:
-            raise HTTPException(404, f"action inconnue : {action!r} (start|pause|reset)")
+            raise ApiError(404, "sim.action_unknown", action=action)
         try:
             fn()
         except RuntimeError as e:  # ex. sim.SimError : aucune image chargée
-            raise HTTPException(409, str(e)) from e
+            raise _api_err(409, e) from e
         if action == "reset":
             hub.uart_hist.clear()
+            hub.rec.reset()
         hub.publish(hub.status_msg())
         hub._last_state = source.status().get("state")
         return source.status()
@@ -1129,17 +1225,62 @@ def create_app(source: MetricsSource, reports_dir: Path | None = None) -> FastAP
         from .framebuffer import to_png
         fb = _fb()
         if not fb:
-            raise HTTPException(404, "écran inactif")
+            raise ApiError(404, "screen.inactive")
         return Response(to_png(fb), media_type="image/png", headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/recap")
+    async def make_recap() -> dict:
+        st = source.status()
+        if not st.get("images"):
+            raise ApiError(409, "sim.not_loaded")
+        if st.get("state") != "paused":
+            raise ApiError(409, "recap.not_paused", state=st.get('state'))
+        hub.rec._last_frame_wall = 0.0
+        t = hub.rec.samples[-1]["t_virtual_s"] if hub.rec.samples else 0.0
+        await run_in_threadpool(hub.rec.maybe_frame, source, t)  # image finale (si l'écran a changé)
+        opts = dict(getattr(source, "_session_opts_used", None) or getattr(source, "session_opts", None) or {})
+        return await run_in_threadpool(recap_mod.write_recap, hub.rec, board_mod.load(), st, opts, cdir)
+
+    def _recap(rid: str) -> Path:
+        d = recap_mod.recap_dir(cdir, rid)
+        if d is None:
+            raise ApiError(404, "recap.unknown", id=rid)
+        return d
+
+    @app.get("/api/recaps")
+    def list_recaps() -> list[dict]:
+        return recap_mod.list_recaps(cdir)
+
+    @app.get("/api/recaps/{rid}")
+    def get_recap(rid: str) -> dict:
+        d = _recap(rid)
+        return {"recap": json.loads((d / "recap.json").read_text(encoding="utf-8")),
+                "summary": json.loads((d / "summary.json").read_text(encoding="utf-8"))}
+
+    @app.get("/api/recaps/{rid}/data")
+    def get_recap_data(rid: str) -> dict:
+        d = _recap(rid)
+        return {k: recap_mod.read_jsonl(d / f"{k}.jsonl") for k in ("samples", "uart", "events", "npu")} | {
+            "frames": sorted(p.name for p in (d / "frames").glob("*.png")) if (d / "frames").is_dir() else []}
+
+    @app.get("/api/recaps/{rid}/frames/{name}")
+    def get_recap_frame(rid: str, name: str) -> Response:
+        d = _recap(rid)
+        if not recap_mod.FRAME_RE.match(name):
+            raise ApiError(404, "image.unknown_short")
+        p = d / "frames" / name
+        if not p.is_file():
+            raise ApiError(404, "image.unknown_short")
+        return Response(p.read_bytes(), media_type="image/png")
 
     @app.get("/api/profile/{core}")
     def get_profile(core: str) -> dict:
         try:
             return source.profile(core)
         except KeyError as e:
-            raise HTTPException(404, str(e.args[0])) from e
+            raise ApiError(404, "core.unknown", core=core) from e
         except ValueError as e:
-            raise HTTPException(422, str(e)) from e
+            raise _api_err(422, e) from e
 
     @app.websocket("/ws")
     async def ws(websocket: WebSocket) -> None:
@@ -1176,7 +1317,7 @@ def create_app(source: MetricsSource, reports_dir: Path | None = None) -> FastAP
     async def shutdown(request: Request) -> dict:
         host = request.client.host if request.client else ""
         if host not in ("127.0.0.1", "::1", "localhost", "testclient"):
-            raise HTTPException(403, "arrêt réservé au poste local")
+            raise ApiError(403, "shutdown.local_only")
         srv = getattr(app.state, "server", None)  # posé par main() ; absent avec create_app seul
         if srv is not None:
             asyncio.get_running_loop().call_later(0.5, setattr, srv, "should_exit", True)

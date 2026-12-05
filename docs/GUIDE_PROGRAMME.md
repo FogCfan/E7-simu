@@ -1,6 +1,6 @@
 # Simuler son propre firmware
 
-Guide pour simuler un firmware compilé dans **votre** dépôt, avec E7 Twin. Mise en place : voir le [README](../README.md) (installation, `E7Twin.cmd`).
+Guide pour simuler un firmware compilé dans **votre** dépôt, avec E7 Twin. Mise en place : voir le [README](../README.md) (installation, `E7Twin.cmd`). Firmware AIDGE (`mobilenetv2`) pas à pas, de la compilation au top-5 : [`GUIDE_AIDGE.md`](GUIDE_AIDGE.md).
 
 ## 1. Principe
 
@@ -52,3 +52,7 @@ Options avancées → source d'image :
 - **« Accéléré »** n'accélère que les attentes (`WFI`), pas le calcul.
 - Les **options avancées sont des contournements** : elles éloignent la simulation de la carte. Voir [`docs/FIDELITE.md`](FIDELITE.md).
 - **Rien n'est flashé automatiquement** : la carte reste une action manuelle.
+
+## 7. Comprendre son programme avec le récap
+
+Mettre la simulation en pause, puis cliquer sur « Générer un récap ». L'onglet **Récap** rejoue ensuite la simulation sans la relancer : on peut la lire, la mettre en pause, changer la vitesse et sauter à un instant précis. Les courbes de charge, la pile, l'UART, les événements, l'écran et les jobs NPU sont sur le même axe de temps. Le bilan classe les constats en trois niveaux : « Bloquant » (à corriger avant de continuer), « Améliorable » et « Non utilisé ». Ce sont des pistes, fondées sur des seuils simples. L'encart « Limites de l'émulation » rappelle ce que le récap ne dit pas : les durées NPU ne sont pas mesurées, et rien n'est vérifié sur la carte. Détail des règles : [`docs/FIDELITE.md`](FIDELITE.md).

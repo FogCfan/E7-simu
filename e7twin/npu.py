@@ -28,6 +28,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from e7twin import board as board_mod
+from e7twin.i18n import CodedError, tr
 
 __all__ = [
     "ASSUMPTIONS",
@@ -81,7 +82,7 @@ MEMORY_MODE = "E7_Shared_Sram"
 _WEIGHTS_AREAS = {"mram": "OnChipFlash", "ospi": "OffChipFlash"}
 
 
-class NpuError(RuntimeError):
+class NpuError(CodedError, RuntimeError):
     """Erreur d'environnement ou de compilation (vela absent, modèle illisible, échec de vela)."""
 
 
@@ -172,7 +173,7 @@ def _port_lines(prefix: str, p: dict) -> list[str]:
 def vela_ini(brd: board_mod.Board | None = None, weights: str = "mram") -> str:
     """Génère le vela.ini E7 : une System_Config par NPU + un Memory_Mode partagé."""
     if weights not in _WEIGHTS_AREAS:
-        raise NpuError(f"emplacement des poids inconnu : {weights!r} (mram | ospi)")
+        raise NpuError("npu.weights_unknown", weights=weights)
     brd = brd or board_mod.load()
     area = _WEIGHTS_AREAS[weights]
     wport = MRAM_PORT if weights == "mram" else OSPI_PORT
@@ -274,7 +275,7 @@ print(json.dumps(ops))
 def list_operators(python: str, tflite: Path) -> dict[str, int]:
     cp = _run_py(python, ["-I", "-c", _OPS_SCRIPT, str(tflite)], 120)
     if cp.returncode != 0:
-        raise NpuError(f"lecture des opérateurs impossible : {cp.stderr.strip()[-300:]}")
+        raise NpuError("npu.ops_unreadable", error=cp.stderr.strip()[-300:])
     return json.loads(cp.stdout.strip().splitlines()[-1])
 
 
@@ -293,14 +294,14 @@ def parse_vela_output(stdout: str, summary_csv: str, ops_after: dict[str, int] |
     en KiB, `*_weights` en octets, `inference_time` en secondes, `core_clock` en Hz."""
     rows = list(csv.DictReader(io.StringIO(summary_csv.strip())))
     if not rows:
-        raise NpuError("CSV de synthèse Vela vide")
+        raise NpuError("npu.csv_empty")
     r = rows[-1]
 
     def f(key: str) -> float:
         try:
             return float(r[key])
         except (KeyError, ValueError):
-            raise NpuError(f"colonne '{key}' absente ou invalide dans le CSV Vela") from None
+            raise NpuError("npu.csv_column", key=key) from None
 
     sram_kib = f("sram_memory_used")
     flash_kib = max(f("on_chip_flash_memory_used"), f("off_chip_flash_memory_used"))
@@ -335,7 +336,7 @@ def _resolve_model(model: str | Path) -> Path:
     if not p.is_absolute() and not p.exists() and (REPO_ROOT / p).exists():
         p = REPO_ROOT / p
     if not p.is_file():
-        raise NpuError(f"modèle introuvable : {model}")
+        raise NpuError("npu.model_missing", model=model)
     return p.resolve()
 
 
@@ -382,12 +383,11 @@ def run(model: str | Path, npu: str | None = None, weights: str = "mram",
         brd: board_mod.Board | None = None) -> NpuReport:
     """Estime `model` sur un ou les deux NPU (`npu` ∈ {'u55_256', 'u55_128', None}). Lève NpuError."""
     if npu is not None and npu not in NPUS:
-        raise NpuError(f"NPU inconnu : {npu!r} (attendu : {', '.join(NPUS)})")
+        raise NpuError("npu.unknown_target", npu=npu, expected=", ".join(NPUS))
     path = _resolve_model(model)
     python = vela_python()
     if python is None:
-        raise NpuError("vela introuvable : `py -3.14 -m pip install ethos-u-vela` "
-                       "(ou venv dédié tools/vela-venv, ou variable E7TWIN_VELA_PYTHON)")
+        raise NpuError("npu.vela_missing")
     brd = brd or board_mod.load()
     data = path.read_bytes()
     report = NpuReport(model=path.name, model_bytes=len(data), model_sha256=hashlib.sha256(data).hexdigest(),
@@ -443,7 +443,7 @@ def main(model: str, npu: str | None = None, out_dir: str = "reports") -> int:
     try:
         report = run(model, npu)
     except NpuError as e:
-        print(f"e7twin npu : {e}", file=sys.stderr)
+        print(tr("npu.cli_error", msg=e.localized()), file=sys.stderr)
         return 2
     print(format_table(report))
     if not report.ok:
@@ -452,8 +452,8 @@ def main(model: str, npu: str | None = None, out_dir: str = "reports") -> int:
     out.mkdir(parents=True, exist_ok=True)
     target = out / f"{Path(report.model).stem}.npu.json"
     target.write_text(json.dumps(report.to_dict(), indent=2), encoding="utf-8")
-    print(f"Rapport : {target}")
+    print(tr("npu.report_written", path=target))
     if not report.fits:
-        print("ECHEC : l'arena depasse la SRAM disponible pour au moins un coeur.", file=sys.stderr)
+        print(tr("npu.arena_overflow"), file=sys.stderr)
         return 1
     return 0

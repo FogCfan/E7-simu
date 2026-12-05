@@ -1,3 +1,5 @@
+Français | [English](FIDELITE.en.md) | [中文](FIDELITE.zh.md)
+
 # Fidélité de la simulation Renode (agent 04)
 
 Tout ce qui est **stubbé, approximé ou absent** par rapport à la carte réelle (AK-E7-AIML, AE722F80F55D5).
@@ -54,8 +56,7 @@ Règle : un résultat « OK en simulation » ne prouve que ce qui est en **V**.
 
 ## Robustesse du pilotage (cycle 4)
 - **Cause des « connexion au monitor perdue »** (reproduite : 4 sessions parallèles, 7 sessions sur 12 en échec) :
-  Renode réécrit tout l'historique des commandes dans `%APPDATA%
-enode\history`, **partagé entre instances** ; deux Renode
+  Renode réécrit tout l'historique des commandes dans `%APPDATA%\renode\history`, **partagé entre instances** ; deux Renode
   concurrents entrent en collision (IOException) et l'un meurt. Correctif : `--config` propre à chaque session
   (`history-path` dans le dossier de travail). Avec le correctif : 12/12 puis 6/6 sessions OK, 0 processus orphelin ; 3 pytest `test_sim.py` simultanés : 3 × 21 passed.
 - Ports : jamais deux fois le même dans un processus ; nouvel essai (3 fois) du démarrage du monitor si le port est
@@ -96,4 +97,8 @@ enode\history`, **partagé entre instances** ; deux Renode
 | `white_balance` (mobilenetv2, `color_correction.c`) neutralisée | — | **L'image vue par le NPU n'est pas celle de la carte** : balance des blancs/correction couleur sautées, donc le top-5 obtenu en simulation ne prédit pas celui de la carte. Avec la trame grise `0x80` du CPI simulé, il n'est de toute façon qu'une démonstration de bout en bout |
 | Durée d'un job NPU | Cycles estimés par le worker (`PMCCNTR`) | Le job s'exécute instantanément en temps virtuel : le firmware mesure `npu 0 ms` et des fps irréalistes |
 | Caméra : orientation | Constatée sur carte | Sur la carte réelle (mobilenetv2, texte devant la caméra, affichage pivoté de 180°) le texte se lit à l'endroit ; une image à l'endroit injectée telle quelle apparaissait en miroir horizontal en simulation. `scripts/make_bayer_npy.py` miroite donc la scène avant mosaïquage GRBG (`--no-mirror` pour désactiver) ; le modèle CPI/I2C ne retourne rien. Le registre READ_MODE (0x3040 = 0x41) du SDK n'active ni miroir ni flip : cause matérielle non élucidée. *(Fichier partagé.)* |
+| Récap : durée des jobs NPU | Non fidèle | Les jobs sont synchrones : `t_end - t_start` ≈ 0. Le champ `duree_virtuelle_fidele` vaut `false`. `cycles_placeholder` vaut 2000 par opération (plus 1 par 8 octets de DMA) : ce n'est **pas une mesure**. Ne pas en tirer de durée sur carte |
+| Récap : constats | Heuristiques | Les seuils (pile, mémoire, saturation, cœur inactif) sont des choix de `e7twin/recap.py`, pas des mesures. Un constat est une piste à vérifier, pas un verdict |
+| Récap : écran | Partiel | Au plus 300 images (une par seconde virtuelle, au moins 2 s réelles entre deux images). Entre deux images, l'écran n'est pas connu |
+| Récap : nature | Émulation | Le récap rejoue des mesures faites en Renode. Ce n'est **pas une mesure sur la carte** |
 | Écran : orientation | Constatée sur carte | Le framebuffer est affiché pivoté de 180° (dashboard, réglable) ; l'orientation à l'endroit a été constatée sur la carte réelle par l'utilisateur, le mécanisme matériel (panneau/DSI) n'est pas modélisé. `/api/display.png` rend le tampon brut. |

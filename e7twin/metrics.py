@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol, runtime_checkable
 
 from . import board as board_mod
+from .i18n import CodedValueError
 
 STATES = ("stopped", "running", "paused", "error")
 
@@ -130,13 +131,14 @@ class FakeSource:
     def load(self, core: str, path: str) -> None:
         c = self.board.core(core)  # KeyError si inconnu
         if not c.executable:
-            raise ValueError(f"le cœur {core} n'est pas exécutable")
+            raise CodedValueError("core.not_executable", core=core)
         self._images[core] = str(path)
 
     def status(self) -> dict:
         cores = {c.id: ("actif" if self._state == "running" else self._state) if c.executable
                  else "non exécuté" for c in self.board.cores}
         return {"state": self._state, "fake": True, "cores": cores,
+                "cores_code": {c.id: "state.not_run" for c in self.board.cores if not c.executable},
                 "images": dict(self._images), "t_virtual_s": round(self._t, 4),
                 "accelerated": self.accelerated}
 
@@ -153,6 +155,10 @@ class FakeSource:
 
     def _emit_event(self, t: float, kind: str, core: str, detail: str, out: list) -> None:
         ev = {"t": round(t, 4), "kind": kind, "core": core, "detail": detail}
+        if kind == "unmapped":  # code i18n (le texte `detail` reste pour la compatibilité)
+            ev.update(code="event.unmapped", params={"detail": detail})
+        elif kind == "mhu":
+            ev.update(code="event.mhu_fake", params={"detail": detail})
         out.append(ev)
         self._ev_q.append(ev)
 
@@ -233,7 +239,7 @@ class FakeSource:
     def profile(self, core: str) -> dict:
         c = self.board.core(core)
         if not c.executable:
-            raise ValueError(f"le cœur {core} n'est pas exécutable")
+            raise CodedValueError("core.not_executable", core=core)
         rng = random.Random(f"{self.seed}:{core}")
         names = ["main", "app_loop", "memcpy", "arm_conv_q15", "UART_Send", "MHU_send", "SysTick_Handler",
                  "arm_fir_f32", "printf"]

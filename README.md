@@ -1,3 +1,5 @@
+Français | [English](README.en.md) | [中文](README.zh.md)
+
 # E7 Twin
 
 Jumeau numérique de la carte **Alif Ensemble E7 AI/ML AppKit** (AK-E7-AIML, SoC AE722F80F55D5) : simulateur + monitoring pour développer sans monopoliser l'unique carte de l'équipe.
@@ -64,6 +66,7 @@ Pour les collègues qui n'utilisent pas de terminal :
 6. Vitesse : `mobilenetv2` tourne à environ 0,1 s simulée par seconde réelle. « Accéléré » ne saute que les attentes (`WFI`). Le suivi de l'état est sondé à 2 Hz.
 7. Cache NPU : les permutations et poids décodés sont mis en cache dans `%TEMP%\e7twin_npu_cache`. `E7TWIN_NPU_CACHE=off` le désactive.
 8. Simuler son propre firmware (compilé dans son dépôt, `e7twin.json`) : voir [`docs/GUIDE_PROGRAMME.md`](docs/GUIDE_PROGRAMME.md).
+9. Compiler le SDK `alif_aidge_sdk` et le simuler (exemple `mobilenetv2`) : voir [`docs/GUIDE_AIDGE.md`](docs/GUIDE_AIDGE.md).
 
 Tout tourne en émulation Renode : rien n'est vérifié sur la carte réelle.
 
@@ -86,6 +89,19 @@ Image caméra : `scripts/make_bayer_npy.py` applique un miroir horizontal avant 
 Attention : ces options sont des contournements. Le temps NPU vaut 0 dans le temps simulé, et rien n'est vérifié sur la carte. Voir [`docs/FIDELITE.md`](docs/FIDELITE.md).
 
 Contrats entre modules : [`docs/INTERFACES.md`](docs/INTERFACES.md) · feuille de route : [`docs/ROADMAP.md`](docs/ROADMAP.md).
+
+## Récap de simulation
+
+1. Lancer une simulation depuis l'interface, puis la mettre en **pause**.
+2. Cliquer sur « Générer un récap ». Une notification donne le chemin du dossier.
+3. Ouvrir l'onglet « Récap » : la simulation est rejouée, sans être relancée.
+4. Lecture/pause, vitesse de ×0,5 à ×10, barre de temps pour sauter à un instant.
+5. Courbes, pile, UART, événements, écran et jobs NPU sont consultables.
+6. Le bilan classe les constats : « Bloquant », « Améliorable », « Non utilisé ». Lire aussi l'encart « Limites de l'émulation ».
+
+Le dossier `recaps/<programme>_<AAAAMMJJ-HHMMSS>/` (racine du dépôt) contient `recap.json`, `summary.json`, les journaux
+`samples.jsonl`, `uart.jsonl`, `events.jsonl`, `npu.jsonl` (si des jobs ont tourné) et `frames/`. Le dossier `recaps/` est ignoré par git.
+Détail : [`docs/INTERFACES.md`](docs/INTERFACES.md), section « Récap ».
 
 ## macOS (non vérifié sur Mac)
 

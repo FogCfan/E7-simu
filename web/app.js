@@ -40,8 +40,9 @@
     let body = null;
     try { body = await r.json(); } catch (_) { /* corps vide */ }
     if (!r.ok) {
-      const d = body && body.detail;
-      const err = new Error(typeof d === "string" ? d : (r.status + " " + r.statusText)); err.status = r.status; throw err;
+      const d = body && (body.detail || body.message);
+      const fb = typeof d === "string" ? d : (r.status + " " + r.statusText);
+      const err = new Error(body && body.code ? TC(body.code, body.params, fb) : fb); err.status = r.status; err.code = body && body.code; throw err;
     }
     return body;
   }
@@ -84,6 +85,21 @@
       quit: "Quitter", quit_confirm: "Arrêter E7 Twin (simulation et serveur) ?",
       quit_done: "E7 Twin est arrêté. Vous pouvez fermer cet onglet.",
       npu_none: "Aucun rapport : lancez `e7twin npu <modele.tflite>`.",
+      recap_npu_rate: "jobs/s virtuelle", recap_npu_ops: "ops en moyenne", recap_npu_worker: "temps de calcul sur le PC :", recap_npu_nodur: "Durée NPU non mesurée en émulation : les jobs sont simulés sur le PC, leur durée virtuelle n'est pas celle de la carte.", recap_npu_count: "{0} / {1} jobs terminés", recap_npu_run: "{0} en cours",
+      recap_on: "activé", recap_off: "désactivé", recap_npu_none: "aucun job",
+      tab_guide:"Guide", guide_soon:"bientôt disponible", guide_na:"Guide indisponible : le serveur ne propose pas encore /api/guide.", guide_toc:"Sommaire", guide_copy:"Copier", guide_copied:"Copié", guide_help:"Aide", wel_title:"Bienvenue dans E7 Twin", wel_1:"Importer : déposez votre programme (onglet Importer).", wel_2:"Simuler : lancez-le dans l'onglet Simulation.", wel_3:"Générer un récap : mettez en pause, puis « Générer un récap ».", wel_link:"Ouvrir le guide", wel_close:"Fermer", 
+      map_grp_local: "Cœurs, NPU et TCM locales", map_grp_shared: "Mémoires partagées (vues de tous les cœurs)", not_run: "non exécuté", map_load: "charge {0} % · {1} MIPS", d_detail: "Détail", d_click: "Cliquer sur un cœur ou une mémoire.", d_core: "Cœur", d_type: "Type", d_freq: "Fréquence", yes: "oui", no: "non", d_exec: "Exécutable", d_noexec: "non (A32 non exécuté en v1)", d_npu: "NPU associé", d_load: "Charge", d_image: "Image", d_slot: "Slot ATOC", d_region: "Région", d_end: "Fin (exclue)", d_size: "Taille", d_visible: "Visible par", d_local: "Locale", d_local_yes: "oui (contenu propre à chaque cœur)", d_alias: "Alias de", d_static: "Statique", d_opencore: "Ouvrir l'onglet du cœur", wait_sample: "En attente du premier échantillon…", no_uart: "(aucune sortie UART)", prof_na: "Profil indisponible", kind_unmapped: "Accès non mappé", npu_reserved: "dont réserve pile/tas {0}", fail: "Échec", loading: "Chargement…", npu_failed: "Estimation échouée", unknown: "inconnue", n_lat: "Latence estimée", n_thr: "Débit estimé", n_cyc: "Cycles (avec attentes mémoire)", n_ops: "Opérateurs sur NPU", n_cpu: "Opérateurs en repli CPU", n_w: "Poids", npu_wreg: "poids en", npu_arena_aria: "Arena {0} % du budget", npu_over: "budget dépassé", sim_err: "Erreur de simulation", board_err: "Impossible de charger la carte", net: "réseau", guide_fr_only: "Guide disponible en français uniquement", 
+      map_leg1: "Couleur = charge (cœurs) ou remplissage (mémoires) :", map_leg2: ". Les alias globaux des TCM (sram2…sram5) ne sont pas dessinés. Charge calculée avec CPI = 1 (approximation).", ch_load: "Charge (%) — 60 s glissantes", ch_mips: "MIPS — 60 s glissantes", ch_note: "MIPS et charge supposent CPI = 1 (approximation : la charge réelle est généralement plus élevée).", mem_by_region: "Mémoire par région", mem_note: "Barre pleine : statique (ELF). Barre claire : watermark pile/tas. Alerte au-delà de 85 %. Pour la MRAM et l'OSPI la taille est celle de la région complète (pas du slot ATOC).", tl_empty: "Aucun événement pour l'instant.", npu_note: "Estimation Vela, non mesurée sur carte.", 
+      tab_recap: "Récap", recap_btn: "Générer un récap", recap_btn_tip: "Disponible quand la simulation est en pause",
+      recap_ok: "Récap enregistré dans :", recap_open: "Ouvrir le récap", recap_409: "Impossible : chargez un programme et mettez la simulation en pause d'abord.",
+      recap_err: "Échec du récap : {0}", recap_list: "Récaps enregistrés", recap_none: "Aucun récap : mettez une simulation en pause puis cliquez sur « Générer un récap ».",
+      recap_prog: "Programme", recap_date: "Date", recap_dur: "Durée virtuelle", recap_open_row: "Ouvrir", recap_speed: "Vitesse", recap_at: "Instant (s)",
+      recap_load: "Charge des cœurs (%)", recap_mem: "Mémoire : watermark (%)", recap_events: "Événements", recap_npu: "Jobs NPU", recap_screen: "Écran",
+      recap_noframe: "Pas d'image d'écran enregistrée.", recap_nonpu: "Aucun job NPU.", recap_stack: "Pile (watermark)",
+      recap_bilan: "Bilan", recap_k_bloquant: "Bloquant", recap_k_ameliorable: "Améliorable", recap_k_non_utilise: "Non utilisé", recap_noconst: "Rien à signaler.",
+      recap_cores: "Cœurs", recap_memory: "Mémoire", recap_stackh: "Pile", recap_npuh: "NPU", recap_limits: "Limites de l'émulation",
+      recap_npu_off: "NPU indisponible : {0}", recap_npu_jobs: "{0} job(s)", recap_load_mean: "charge moy.", recap_load_max: "max", recap_load_p95: "p95", recap_wfi: "veille moy.",
+      recap_peak: "pic", recap_trunc: "Flux tronqués : {0}", recap_loading: "Chargement…",
     },
     en: {
       theme: "◐ Theme", theme_aria: "Toggle light/dark theme", skip: "Skip to content",
@@ -120,6 +136,21 @@
       quit: "Quit", quit_confirm: "Stop E7 Twin (simulation and server)?",
       quit_done: "E7 Twin is stopped. You can close this tab.",
       npu_none: "No report: run `e7twin npu <model.tflite>`.",
+      recap_npu_rate: "jobs per virtual s", recap_npu_ops: "ops on average", recap_npu_worker: "compute time on the PC:", recap_npu_nodur: "NPU duration is not measured in emulation: jobs run on the PC, their virtual duration is not the board's.", recap_npu_count: "{0} / {1} jobs done", recap_npu_run: "{0} running",
+      recap_on: "enabled", recap_off: "disabled", recap_npu_none: "no job",
+      tab_guide:"Guide", guide_soon:"coming soon", guide_na:"Guide unavailable: the server does not provide /api/guide yet.", guide_toc:"Contents", guide_copy:"Copy", guide_copied:"Copied", guide_help:"Help", wel_title:"Welcome to E7 Twin", wel_1:"Import: drop your program (Import tab).", wel_2:"Simulate: run it in the Simulation tab.", wel_3:"Generate a recap: pause, then « Generate recap ».", wel_link:"Open the guide", wel_close:"Close", 
+      map_grp_local: "Cores, NPUs and local TCMs", map_grp_shared: "Shared memories (seen by all cores)", not_run: "not executed", map_load: "load {0} % · {1} MIPS", d_detail: "Details", d_click: "Click a core or a memory.", d_core: "Core", d_type: "Type", d_freq: "Frequency", yes: "yes", no: "no", d_exec: "Executable", d_noexec: "no (A32 not executed in v1)", d_npu: "Linked NPU", d_load: "Load", d_image: "Image", d_slot: "ATOC slot", d_region: "Region", d_end: "End (exclusive)", d_size: "Size", d_visible: "Visible to", d_local: "Local", d_local_yes: "yes (own content per core)", d_alias: "Alias of", d_static: "Static", d_opencore: "Open the core tab", wait_sample: "Waiting for the first sample…", no_uart: "(no UART output)", prof_na: "Profile unavailable", kind_unmapped: "Unmapped access", npu_reserved: "of which stack/heap reserve {0}", fail: "Failed", loading: "Loading…", npu_failed: "Estimate failed", unknown: "unknown", n_lat: "Estimated latency", n_thr: "Estimated throughput", n_cyc: "Cycles (with memory waits)", n_ops: "Operators on NPU", n_cpu: "Operators falling back to CPU", n_w: "Weights", npu_wreg: "weights in", npu_arena_aria: "Arena {0} % of budget", npu_over: "budget exceeded", sim_err: "Simulation error", board_err: "Cannot load the board", net: "network", guide_fr_only: "Guide available in French only", 
+      map_leg1: "Colour = load (cores) or fill level (memories):", map_leg2: ". Global TCM aliases (sram2…sram5) are not drawn. Load computed with CPI = 1 (approximation).", ch_load: "Load (%) — last 60 s", ch_mips: "MIPS — last 60 s", ch_note: "MIPS and load assume CPI = 1 (approximation: the real load is usually higher).", mem_by_region: "Memory by region", mem_note: "Solid bar: static (ELF). Light bar: stack/heap watermark. Alert above 85 %. For MRAM and OSPI the size is that of the whole region (not the ATOC slot).", tl_empty: "No event yet.", npu_note: "Vela estimate, not measured on the board.", 
+      tab_recap: "Recap", recap_btn: "Generate recap", recap_btn_tip: "Available when the simulation is paused",
+      recap_ok: "Recap saved to", recap_open: "Open recap", recap_409: "Not possible: load a program and pause the simulation first.",
+      recap_err: "Recap failed: {0}", recap_list: "Saved recaps", recap_none: "No recap yet: pause a simulation, then click “Generate recap”.",
+      recap_prog: "Program", recap_date: "Date", recap_dur: "Virtual duration", recap_open_row: "Open", recap_speed: "Speed", recap_at: "Time (s)",
+      recap_load: "Core load (%)", recap_mem: "Memory: watermark (%)", recap_events: "Events", recap_npu: "NPU jobs", recap_screen: "Screen",
+      recap_noframe: "No screen frame recorded.", recap_nonpu: "No NPU job.", recap_stack: "Stack (watermark)",
+      recap_bilan: "Summary", recap_k_bloquant: "Blocking", recap_k_ameliorable: "Improvable", recap_k_non_utilise: "Unused", recap_noconst: "Nothing to report.",
+      recap_cores: "Cores", recap_memory: "Memory", recap_stackh: "Stack", recap_npuh: "NPU", recap_limits: "Emulation limits",
+      recap_npu_off: "NPU unavailable: {0}", recap_npu_jobs: "{0} job(s)", recap_load_mean: "mean load", recap_load_max: "max", recap_load_p95: "p95", recap_wfi: "mean idle",
+      recap_peak: "peak", recap_trunc: "Truncated streams: {0}", recap_loading: "Loading…",
     },
     zh: {
       theme: "◐ 主题", theme_aria: "切换浅色/深色主题", skip: "跳到内容",
@@ -156,14 +187,43 @@
       quit: "退出", quit_confirm: "停止 E7 Twin（仿真和服务器）？",
       quit_done: "E7 Twin 已停止。您可以关闭此标签页。",
       npu_none: "暂无报告：请运行 `e7twin npu <model.tflite>`。",
+      recap_npu_rate: "任务/虚拟秒", recap_npu_ops: "平均运算数", recap_npu_worker: "PC 上的计算时间：", recap_npu_nodur: "仿真中未测量 NPU 时长：任务在 PC 上运行，其虚拟时长不代表开发板。", recap_npu_count: "已完成 {0} / {1} 个任务", recap_npu_run: "{0} 个运行中",
+      recap_on: "已启用", recap_off: "已禁用", recap_npu_none: "无任务",
+      tab_guide:"指南", guide_soon:"即将推出", guide_na:"指南不可用：服务器尚未提供 /api/guide。", guide_toc:"目录", guide_copy:"复制", guide_copied:"已复制", guide_help:"帮助", wel_title:"欢迎使用 E7 Twin", wel_1:"导入：在“导入”页拖入程序。", wel_2:"仿真：在“仿真”页运行。", wel_3:"生成回顾：暂停后点击“生成回顾”。", wel_link:"打开指南", wel_close:"关闭", 
+      map_grp_local: "内核、NPU 与本地 TCM", map_grp_shared: "共享内存（所有内核可见）", not_run: "未执行", map_load: "负载 {0} % · {1} MIPS", d_detail: "详情", d_click: "点击内核或内存。", d_core: "内核", d_type: "类型", d_freq: "频率", yes: "是", no: "否", d_exec: "可执行", d_noexec: "否（v1 不执行 A32）", d_npu: "关联 NPU", d_load: "负载", d_image: "镜像", d_slot: "ATOC 槽", d_region: "区域", d_end: "结束（不含）", d_size: "大小", d_visible: "可见于", d_local: "本地", d_local_yes: "是（每个内核各自内容）", d_alias: "别名于", d_static: "静态", d_opencore: "打开内核页", wait_sample: "等待第一个采样…", no_uart: "（无 UART 输出）", prof_na: "性能分析不可用", kind_unmapped: "未映射访问", npu_reserved: "其中栈/堆保留 {0}", fail: "失败", loading: "加载中…", npu_failed: "估算失败", unknown: "未知", n_lat: "估计延迟", n_thr: "估计吞吐", n_cyc: "周期（含内存等待）", n_ops: "NPU 上的算子", n_cpu: "回退到 CPU 的算子", n_w: "权重", npu_wreg: "权重位于", npu_arena_aria: "Arena 占预算 {0} %", npu_over: "超出预算", sim_err: "仿真错误", board_err: "无法加载开发板", net: "网络", guide_fr_only: "指南仅提供法语版", 
+      map_leg1: "颜色 = 负载（内核）或占用率（内存）：", map_leg2: "。TCM 的全局别名（sram2…sram5）未绘制。负载按 CPI = 1 计算（近似）。", ch_load: "负载 (%) — 最近 60 秒", ch_mips: "MIPS — 最近 60 秒", ch_note: "MIPS 与负载假定 CPI = 1（近似：实际负载通常更高）。", mem_by_region: "按区域的内存", mem_note: "实心条：静态（ELF）。浅色条：栈/堆水位。超过 85 % 告警。MRAM 与 OSPI 的大小为整个区域（非 ATOC 槽）。", tl_empty: "暂无事件。", npu_note: "Vela 估算，未在开发板上实测。", 
+      tab_recap: "回顾", recap_btn: "生成回顾", recap_btn_tip: "仿真暂停时可用", recap_ok: "回顾已保存到：", recap_open: "打开回顾",
+      recap_409: "无法生成：请先加载程序并暂停仿真。", recap_err: "回顾失败：{0}", recap_list: "已保存的回顾", recap_none: "暂无回顾。",
+      recap_prog: "程序", recap_date: "日期", recap_dur: "虚拟时长", recap_open_row: "打开", recap_speed: "速度", recap_at: "时刻 (s)",
+      recap_load: "内核负载 (%)", recap_mem: "内存水位 (%)", recap_events: "事件", recap_npu: "NPU 任务", recap_screen: "显示屏",
+      recap_noframe: "无屏幕截图。", recap_nonpu: "无 NPU 任务。", recap_stack: "栈（水位）", recap_bilan: "总结",
+      recap_k_bloquant: "阻塞", recap_k_ameliorable: "可改进", recap_k_non_utilise: "未使用", recap_noconst: "无需报告。",
+      recap_cores: "内核", recap_memory: "内存", recap_stackh: "栈", recap_npuh: "NPU", recap_limits: "仿真局限",
+      recap_npu_off: "NPU 不可用：{0}", recap_npu_jobs: "{0} 个任务", recap_load_mean: "平均负载", recap_load_max: "最大", recap_load_p95: "p95", recap_wfi: "平均空闲",
+      recap_peak: "峰值", recap_trunc: "已截断的数据流：{0}", recap_loading: "加载中…",
     },
   };
+
   let wsState = null;
   let LANG = "fr";
   try { const l = localStorage.getItem("e7twin-lang"); if (l && I18N[l]) LANG = l; else { const n = (navigator.language || "fr").toLowerCase(); LANG = n.startsWith("zh") ? "zh" : n.startsWith("en") ? "en" : "fr"; } } catch (_) { /* ignoré */ }
   const LOCALE = { fr: "fr-FR", en: "en-GB", zh: "zh-CN" };
   const T = (k, fb) => { const v = I18N[LANG][k]; return v === undefined ? (fb === undefined ? k : fb) : v; };
   const TF = (k, ...a) => T(k).replace(/\{(\d+)\}/g, (_, i) => a[+i]);
+  // catalogue serveur (/api/i18n) : gabarits {param}, {param!r} = valeur entre apostrophes
+  let CAT = {};
+  const TC = (code, params, fb) => {
+    const tpl = code && CAT[code]; if (tpl === undefined) return fb === undefined ? (code || "") : fb;
+    return String(tpl).replace(/\{(\w+)(!r)?(?::([^}]*))?\}/g, (m, k, r, spec) => {
+      const v = params && params[k]; if (v === undefined || v === null) return m;
+      const f = spec && /^\.(\d+)f$/.exec(spec);
+      return r ? "'" + v + "'" : (f && typeof v === "number" ? v.toFixed(+f[1]) : String(v));
+    });
+  };
+  async function loadCatalog() {
+    try { const r = await fetch("/api/i18n?lang=" + LANG); const b = await r.json(); CAT = (b.catalog && b.catalog[LANG]) || {}; } catch (_) { CAT = {}; }
+  }
+  const evText = (e) => TC(e.code, e.params, e.detail || "");
   function applyLang() {
     document.documentElement.lang = LANG === "zh" ? "zh-CN" : LANG;
     document.querySelectorAll("[data-i18n]").forEach((n) => { n.textContent = T(n.dataset.i18n, n.textContent); });
@@ -178,12 +238,13 @@
     if (S.tab === "import") { renderLinked(); renderStep2(); }
     if (S.optsOrigin) setOrigin(S.optsOrigin);
     if (S.tab === "tests") renderTests();
+    if (S.tab === "recap") { loadRecaps(); if (REC.data) { recapBilan(); recapRender(); } }
     if (S.lastReport) { clear($("ver-report")); renderVerify(S.lastReport); }
   }
   $("btn-lang").addEventListener("change", () => {
     LANG = I18N[$("btn-lang").value] ? $("btn-lang").value : "fr";
     try { localStorage.setItem("e7twin-lang", LANG); } catch (_) { /* ignoré */ }
-    applyLang();
+    loadCatalog().then(() => { applyLang(); if (S.events) renderTimeline(); if (GUIDE.id) openGuide(GUIDE.id); });
   });
 
   // ---------- thème ----------
@@ -212,6 +273,8 @@
     if (t === "programs") showPview(S.pview);
     if (t === "tests") loadTests();
     if (t === "import") loadMine();
+    if (t === "recap") loadRecaps(); else recapStop();
+    if (t === "guide") loadGuide();
     if (t === "sim") showView(S.view); else stopProfile();
   }
   const ROT_KEY = "e7twin-display-rot";   // défaut : pivoté (orientation constatée sur la carte réelle)
@@ -299,7 +362,8 @@
     ck.disabled = !Object.keys(S.status.images || {}).length;
     $("btn-start").disabled = s === "running";
     $("btn-pause").disabled = s !== "running";
-    if (s === "error" && st.message) showError("Erreur de simulation : " + st.message);
+    $("btn-recap").disabled = s !== "paused";
+    if (s === "error" && st.message) showError(T("sim_err") + " : " + TC(st.code, st.params, st.message));
     if (s === "stopped" && st.t_virtual_s === 0) resetHistory();
     renderMap();
   }
@@ -433,7 +497,7 @@
     const nCores = b.cores.length, gap = 16, pad = 10;
     const cw = Math.floor((960 - 2 * pad - gap * (nCores - 1)) / nCores);
     let y = 8;
-    SVG.appendChild(sv("text", { class: "grp", x: pad, y: y + 10 }, "Cœurs, NPU et TCM locales"));
+    SVG.appendChild(sv("text", { class: "grp", x: pad, y: y + 10 }, T("map_grp_local")));
     y += 18;
     const rowCore = y, rowNpu = y + 76, rowTcm = y + 140;
     let maxY = rowTcm;
@@ -444,7 +508,7 @@
         () => select("core", c.id), !c.executable);
       if (c.npu) {
         SVG.insertBefore(sv("line", { class: "link", x1: x + cw / 2, y1: rowCore + 56, x2: x + cw / 2, y2: rowNpu }), SVG.firstChild);
-        node(SVG, "npu:" + c.id, "npu", x + 10, rowNpu, cw - 20, 44, c.npu, "NPU de " + c.id, () => select("npu", c.id), false);
+        node(SVG, "npu:" + c.id, "npu", x + 10, rowNpu, cw - 20, 44, c.npu, TC("label.npu_of", { core: c.id }, "NPU de " + c.id), () => select("npu", c.id), false);
       }
       const tcms = b.memories.filter((m) => m.local && m.visible_to.length === 1 && m.visible_to[0] === c.id);
       tcms.forEach((m, j) => {
@@ -454,7 +518,7 @@
       });
     });
     y = maxY + 20;
-    SVG.appendChild(sv("text", { class: "grp", x: pad, y }, "Mémoires partagées (vues de tous les cœurs)"));
+    SVG.appendChild(sv("text", { class: "grp", x: pad, y }, T("map_grp_shared")));
     y += 8;
     const shared = b.memories.filter((m) => !m.local && !m.alias_of)
       .sort((a, c) => (a.kind === "sram" ? 0 : 1) - (c.kind === "sram" ? 0 : 1));
@@ -469,15 +533,15 @@
   }
   function renderMap() {
     if (!S.board) return;
-    const sc = S.status.cores || {};
+    const sc = S.status.cores || {}, scc = S.status.cores_code || {};
     for (const [id, n] of Object.entries(mapNodes)) {
       const [kind, key] = id.split(":");
       let pct = null, text = n.base;
       if (kind === "core") {
         const c = S.sample && S.sample.cores[key];
-        if (n.disabled) text = (sc[key] || "non exécuté") + " — " + n.base;
+        if (n.disabled) text = (scc[key] ? TC(scc[key], {}, sc[key] || T("not_run")) : (sc[key] || T("not_run"))) + " — " + n.base;
         else if (c && S.status.state === "running" && (S.status.images || {})[key] && !(S.booted && S.booted[key]) && S.tBase != null && S.sample.t_virtual_s - S.tBase < 5) { pct = 0; text = T("booting"); }
-        else if (c) { pct = c.load_pct; text = `charge ${c.load_pct.toFixed(1)} % · ${c.mips.toFixed(0)} MIPS`; }
+        else if (c) { pct = c.load_pct; text = TF("map_load", c.load_pct.toFixed(1), c.mips.toFixed(0)); }
       } else if (kind === "mem") {
         pct = memPct(key);
         if (pct != null) text = `${pct.toFixed(1)} % de ${fmtB(S.sample.memory[key].size)}`;
@@ -494,37 +558,37 @@
   }
   function renderDetail() {
     const d = $("detail"); clear(d);
-    d.appendChild(el("h2", {}, "Détail"));
-    if (!S.sel) { d.appendChild(el("p", { class: "muted" }, "Cliquer sur un cœur ou une mémoire.")); return; }
+    d.appendChild(el("h2", {}, T("d_detail")));
+    if (!S.sel) { d.appendChild(el("p", { class: "muted" }, T("d_click"))); return; }
     const [kind, key] = S.sel.split(":");
     const rows = [];
     let goto = null;
     if (kind === "core" || kind === "npu") {
       const c = S.board.cores.find((x) => x.id === key);
-      rows.push([kind === "npu" ? "NPU" : "Cœur", kind === "npu" ? c.npu : c.id], ["Type", c.type],
-        ["Fréquence", c.freq_hz / 1e6 + " MHz"], ["FPU", c.fpu || "—"], ["MVE", c.mve ? "oui" : "non"],
-        ["Exécutable", c.executable ? "oui" : "non (A32 non exécuté en v1)"]);
-      if (c.npu) rows.push(["NPU associé", c.npu]);
+      rows.push([kind === "npu" ? "NPU" : T("d_core"), kind === "npu" ? c.npu : c.id], [T("d_type"), c.type],
+        [T("d_freq"), c.freq_hz / 1e6 + " MHz"], ["FPU", c.fpu || "—"], ["MVE", c.mve ? T("yes") : T("no")],
+        [T("d_exec"), c.executable ? T("yes") : T("d_noexec")]);
+      if (c.npu) rows.push([T("d_npu"), c.npu]);
       const s = S.sample && S.sample.cores[key];
-      if (s) rows.push(["Charge", s.load_pct.toFixed(1) + " % (CPI = 1)"], ["MIPS", s.mips.toFixed(1)], ["WFI", s.wfi_pct.toFixed(1) + " %"]);
+      if (s) rows.push([T("d_load"), s.load_pct.toFixed(1) + " % (CPI = 1)"], ["MIPS", s.mips.toFixed(1)], ["WFI", s.wfi_pct.toFixed(1) + " %"]);
       const img = (S.status.images || {})[key];
-      if (img) rows.push(["Image", img]);
+      if (img) rows.push([T("d_image"), img]);
       const slot = S.board.atoc_slots.filter((a) => a.core === key);
-      slot.forEach((a) => rows.push(["Slot ATOC " + a.kind, `${a.name} @ ${hex(a.base)} (${fmtB(a.size)})`]));
+      slot.forEach((a) => rows.push([T("d_slot") + " " + a.kind, `${a.name} @ ${hex(a.base)} (${fmtB(a.size)})`]));
       if (c.executable && kind === "core") goto = key;
     } else {
       const m = S.board.memories.find((x) => x.name === key);
-      rows.push(["Région", m.name], ["Type", m.kind], ["Base", hex(m.base)], ["Fin (exclue)", hex(m.end)], ["Taille", fmtB(m.size) + " (" + m.size + " o)"],
-        ["Visible par", m.visible_to.join(", ")], ["Locale", m.local ? "oui (contenu propre à chaque cœur)" : "non"]);
-      if (m.alias_of) rows.push(["Alias de", m.alias_of]);
+      rows.push([T("d_region"), m.name], [T("d_type"), m.kind], ["Base", hex(m.base)], [T("d_end"), hex(m.end)], [T("d_size"), fmtB(m.size) + " (" + m.size + " o)"],
+        [T("d_visible"), m.visible_to.join(", ")], [T("d_local"), m.local ? T("d_local_yes") : T("no")]);
+      if (m.alias_of) rows.push([T("d_alias"), m.alias_of]);
       const s = S.sample && S.sample.memory[key];
-      if (s) rows.push(["Statique", fmtB(s.static_bytes)], ["Watermark", fmtB(s.watermark_bytes)]);
+      if (s) rows.push([T("d_static"), fmtB(s.static_bytes)], ["Watermark", fmtB(s.watermark_bytes)]);
     }
     const dl = el("dl");
     rows.forEach(([k, v]) => { dl.appendChild(el("dt", {}, k)); dl.appendChild(el("dd", {}, String(v))); });
     d.appendChild(dl);
     if (goto) {
-      const b = el("button", { type: "button" }, "Ouvrir l'onglet du cœur");
+      const b = el("button", { type: "button" }, T("d_opencore"));
       b.style.marginTop = "10px";
       b.addEventListener("click", () => { S.core = goto; showView("cores"); });
       d.appendChild(b);
@@ -590,7 +654,7 @@
     const stick = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 20;
     clear(pre);
     const lines = S.uart[S.core] || [];
-    if (!lines.length) pre.textContent = "(aucune sortie UART)";
+    if (!lines.length) pre.textContent = T("no_uart");
     lines.forEach((l) => {
       const t = el("span", { class: "t" }, "[" + Number(l.t).toFixed(3) + "] ");
       pre.appendChild(t); pre.appendChild(document.createTextNode(l.text + "\n"));
@@ -604,7 +668,7 @@
       const p = await api("/api/profile/" + encodeURIComponent(core));
       if (core !== S.core) return;
       $("prof-fake").hidden = !p.fake;
-      $("prof-note").textContent = p.approximation || "";
+      $("prof-note").textContent = p.message ? TC(p.code, p.params, p.message) : (p.approximation || "");
       clear(tb);
       (p.functions || []).forEach((f) => {
         const tr = el("tr");
@@ -614,14 +678,14 @@
         b.style.width = Math.min(100, f.pct) + "%"; bar.appendChild(b); td.appendChild(bar); tr.appendChild(td);
         tb.appendChild(tr);
       });
-    } catch (e) { clear(tb); $("prof-note").textContent = "Profil indisponible : " + e.message; }
+    } catch (e) { clear(tb); $("prof-note").textContent = T("prof_na") + " : " + e.message; }
   }
 
   // ---------- mémoire ----------
   function renderMemory() {
     const list = $("mem-list");
     if (!S.board) return;
-    if (!S.sample) { list.textContent = "En attente du premier échantillon…"; return; }
+    if (!S.sample) { list.textContent = T("wait_sample"); return; }
     clear(list);
     S.board.memories.filter((m) => !m.alias_of).forEach((m) => {
       const s = S.sample.memory[m.name]; if (!s) return;
@@ -646,7 +710,7 @@
   }
 
   // ---------- timeline ----------
-  const KIND_LABEL = { mhu: "MHU", fault: "Fault", unmapped: "Accès non mappé" };
+  const KIND_LABEL = { mhu: "MHU", fault: "Fault", get unmapped() { return T("kind_unmapped"); } };
   document.querySelectorAll(".filters input").forEach((i) => i.addEventListener("change", renderTimeline));
   function renderTimeline() {
     const on = new Set([...document.querySelectorAll(".filters input:checked")].map((i) => i.dataset.kind));
@@ -658,7 +722,7 @@
       tr.appendChild(el("td", { class: "num" }, Number(e.t).toFixed(4)));
       tr.appendChild(el("td", { class: "kind-" + e.kind }, KIND_LABEL[e.kind] || e.kind));
       tr.appendChild(el("td", {}, e.core || ""));
-      tr.appendChild(el("td", {}, e.detail || ""));
+      tr.appendChild(el("td", {}, evText(e)));
       tb.appendChild(tr);
     });
   }
@@ -677,11 +741,11 @@
     const tb = el("tbody");
     r.rules.forEach((x) => {
       const tr = el("tr");
-      tr.appendChild(el("td", {}, x.title || x.id));
+      tr.appendChild(el("td", {}, TC(x.code, x.params, x.title || x.id)));
       const td = el("td"); td.appendChild(badge(x.verdict)); tr.appendChild(td);
-      tr.appendChild(el("td", {}, x.measured == null ? "—" : String(x.measured)));
-      tr.appendChild(el("td", {}, x.limit == null ? "—" : String(x.limit)));
-      tr.appendChild(el("td", {}, x.message));
+      tr.appendChild(el("td", {}, x.measured == null ? "—" : (x.measured_texts && x.measured_texts[LANG]) || String(x.measured)));
+      tr.appendChild(el("td", {}, x.limit == null ? "—" : (x.limit_texts && x.limit_texts[LANG]) || String(x.limit)));
+      tr.appendChild(el("td", {}, (x.detail_texts && x.detail_texts[LANG]) || (x.detail_code ? TC(x.detail_code, x.detail_params, x.message) : x.message)));
       tb.appendChild(tr);
     });
     t.appendChild(tb); out.appendChild(t);
@@ -695,7 +759,7 @@
       const st = el("div", { class: "st" }); st.style.width = Math.min(100, pct) + "%"; track.appendChild(st);
       row.appendChild(track);
       row.appendChild(el("div", {}, `${fmtB(u.used_bytes)} / ${fmtB(u.size_bytes)} (${pct.toFixed(1)} %)` +
-        (u.reserved_bytes ? ` · dont réserve pile/tas ${fmtB(u.reserved_bytes)}` : "")));
+        (u.reserved_bytes ? " · " + TF("npu_reserved", fmtB(u.reserved_bytes)) : "")));
       list.appendChild(row);
     });
     out.appendChild(list);
@@ -735,7 +799,7 @@
       const es = EXSTATE[x.name];
       card.appendChild(el("h3", {}, x.name));
       card.appendChild(el("span", { class: "badge " + (x.built ? "v-PASS" : "v-SKIP") }, x.built ? T("ex_built") : T("ex_notbuilt")));
-      card.appendChild(el("p", {}, plain(x.description)));
+      card.appendChild(el("p", {}, plain(x.desc_code ? TC(x.desc_code, {}, x.description) : x.description)));
       card.appendChild(el("p", { class: "muted" }, T("ex_cores") + " : " + (x.cores || []).map(coreLabel).join(", ")));
       const row = el("div", { class: "inline" });
       actionButtons(row, x.elfs || {});
@@ -957,7 +1021,7 @@
       if (r.status === 409) liveMsg("live_wait");
       else if (!r.ok) liveMsg("live_err", r.status);
       else { LIVE.sent++; liveCount(); if (LIVE.msg) liveMsg(null); }
-    } catch (_) { liveMsg("live_err", "réseau"); }
+    } catch (_) { liveMsg("live_err", T("net")); }
     LIVE.busy = false; next();
   }
   $("live-src").addEventListener("change", () => { liveSaveCfg(); liveMsg(null); liveUi(); });
@@ -1007,7 +1071,7 @@
       const card = el("div", { class: "card ex", "data-test": x.name });
       card.appendChild(el("h3", {}, x.name));
       card.appendChild(el("span", { class: "badge " + (x.built ? "v-PASS" : "v-SKIP") }, x.built ? T("ex_built") : T("ex_notbuilt")));
-      card.appendChild(el("p", {}, plain(x.description)));
+      card.appendChild(el("p", {}, plain(x.desc_code ? TC(x.desc_code, {}, x.description) : x.description)));
       card.appendChild(el("p", { class: "muted" }, T("ex_cores") + " : " + (x.cores || []).map(coreLabel).join(", ")));
       const row = el("div", { class: "inline" });
       if (!x.built) {
@@ -1240,7 +1304,7 @@
       else {
         msg.textContent = T("imp_failed");
         const ul = el("ul", { class: "errs" });
-        (r.errors || []).forEach((x) => ul.appendChild(el("li", {}, `${x.file ? String(x.file).split(/[\\/]/).pop() : ""} ${TF("imp_err_line", x.line)}${x.col ? ":" + x.col : ""} — ${x.message}`)));
+        (r.errors || []).forEach((x) => ul.appendChild(el("li", {}, `${x.file ? String(x.file).split(/[\\/]/).pop() : ""} ${TF("imp_err_line", x.line)}${x.col ? ":" + x.col : ""} — ${TC(x.code, x.params, x.message)}`)));
         errs.appendChild(ul);
       }
     } catch (e) { msg.textContent = T("err_http") + " : " + e.message; }
@@ -1251,7 +1315,7 @@
   async function loadNpuList() {
     const sel = $("npu-select"), out = $("npu-report"), msg = $("npu-msg");
     let list = [];
-    try { list = await api("/api/npu"); } catch (e) { msg.textContent = "Échec : " + e.message; return; }
+    try { list = await api("/api/npu"); } catch (e) { msg.textContent = T("fail") + " : " + e.message; return; }
     clear(sel); clear(out);
     if (!list.length) {
       msg.textContent = T("npu_none");
@@ -1264,24 +1328,24 @@
   $("npu-select").addEventListener("change", (e) => loadNpuReport(e.target.value));
   async function loadNpuReport(stem) {
     const out = $("npu-report"), msg = $("npu-msg");
-    clear(out); msg.textContent = "Chargement…";
+    clear(out); msg.textContent = T("loading");
     try { renderNpu(await api("/api/npu/" + encodeURIComponent(stem)), out); msg.textContent = ""; }
-    catch (e) { msg.textContent = "Échec : " + e.message; }
+    catch (e) { msg.textContent = T("fail") + " : " + e.message; }
   }
   function renderNpu(r, out) {
-    out.appendChild(el("p", {}, `${r.model} · ${fmtB(r.model_bytes)} · Vela ${r.vela_version || "?"} · poids en ${r.weights_region}`));
+    out.appendChild(el("p", {}, `${r.model} · ${fmtB(r.model_bytes)} · Vela ${r.vela_version || "?"} · ${T("npu_wreg")} ${r.weights_region}`));
     Object.entries(r.results || {}).forEach(([id, x]) => {
       out.appendChild(el("h2", {}, `${x.accelerator || id} → ${x.core}`));
-      if (!x.ok) { out.appendChild(el("p", { class: "muted" }, "Estimation échouée : " + (x.error || "inconnue"))); return; }
+      if (!x.ok) { out.appendChild(el("p", { class: "muted" }, T("npu_failed") + " : " + (x.error || T("unknown")))); return; }
       const t = el("table", { class: "tbl" });
       const rows = [
-        ["Latence estimée", (x.inference_time_s * 1000).toFixed(2) + " ms"],
-        ["Débit estimé", x.inferences_per_s.toFixed(1) + " inf/s"],
-        ["Cycles (avec attentes mémoire)", String(x.cycles_total)],
-        ["Opérateurs sur NPU", String(x.npu_operators)],
-        ["Opérateurs en repli CPU", String(x.cpu_operators) +
+        [T("n_lat"), (x.inference_time_s * 1000).toFixed(2) + " ms"],
+        [T("n_thr"), x.inferences_per_s.toFixed(1) + " inf/s"],
+        [T("n_cyc"), String(x.cycles_total)],
+        [T("n_ops"), String(x.npu_operators)],
+        [T("n_cpu"), String(x.cpu_operators) +
           (Object.keys(x.cpu_op_types || {}).length ? " (" + Object.entries(x.cpu_op_types).map(([k, n]) => k + " ×" + n).join(", ") + ")" : "")],
-        ["Poids", fmtB(x.weights_bytes)],
+        [T("n_w"), fmtB(x.weights_bytes)],
       ];
       const tb = el("tbody");
       rows.forEach(([k, v]) => { const tr = el("tr"); tr.appendChild(el("th", { scope: "row" }, k)); tr.appendChild(el("td", {}, v)); tb.appendChild(tr); });
@@ -1290,10 +1354,10 @@
       const pct = bud ? 100 * x.sram_bytes / bud : 100;
       const row = el("div", { class: "mem " + (over ? "hot" : pct >= 70 ? "warn" : "") });
       row.appendChild(el("div", { class: "nm" }, "Arena SRAM"));
-      const track = el("div", { class: "track", role: "img", "aria-label": `Arena ${pct.toFixed(1)} % du budget` });
+      const track = el("div", { class: "track", role: "img", "aria-label": TF("npu_arena_aria", pct.toFixed(1)) });
       const st = el("div", { class: "st" }); st.style.width = Math.min(100, pct) + "%"; track.appendChild(st);
       row.appendChild(track);
-      row.appendChild(el("div", {}, `${fmtB(x.sram_bytes)} / ${fmtB(bud)} (${pct.toFixed(1)} %)` + (over ? " · budget dépassé" : "")));
+      row.appendChild(el("div", {}, `${fmtB(x.sram_bytes)} / ${fmtB(bud)} (${pct.toFixed(1)} %)` + (over ? " · " + T("npu_over") : "")));
       const ml = el("div", { class: "memlist" }); ml.appendChild(row); out.appendChild(ml);
       (x.vela_warnings || []).forEach((w) => out.appendChild(el("p", { class: "muted" }, "⚠ " + w)));
     });
@@ -1308,12 +1372,274 @@
       buildMap(); renderMap();
       S.core = execCores().length ? execCores()[0].id : null;
       applyStatus(await api("/api/sim/status"));
-    } catch (e) { showError("Impossible de charger la carte : " + e.message); }
+    } catch (e) { showError(T("board_err") + " : " + e.message); }
     const v = location.hash.slice(1);   // ex. /#cores ou /#verify : lien direct vers une vue
-    applyLang();
+    await loadCatalog(); applyLang();
     if (document.querySelector(`#nav-sub [data-view="${v}"]`)) showView(v);
     else if (document.querySelector(`#nav-top [data-tab="${v}"]`)) showTab(v);
     else showTab("programs");
   }
+  // ---------- récap (relecture hors simulation : aucune route /api/sim n'est appelée) ----------
+  const REC = { id: null, data: null, sum: null, meta: null, t: 0, dur: 0, playing: false, raf: 0, last: 0, charts: {}, frames: [], toastTimer: 0 };
+  const PALETTE = ["--s1", "--s2", "--ok", "--hot", "--warn", "--accent", "#8e44ad", "#16a085", "#d35400", "#7f8c8d", "#c2185b", "#2e7d32"];
+  const palCol = (i) => { const v = PALETTE[i % PALETTE.length]; return v.startsWith("--") ? cssVar(v) : v; };
+  function toast(msg, cls, link) {
+    const t = $("toast"); clear(t); t.className = "toast" + (cls ? " " + cls : "");
+    t.appendChild(el("div", {}, msg.head)); if (msg.path) t.appendChild(el("code", {}, msg.path));
+    if (link) { const a = el("a", { href: "#recap", style: "display:block;margin-top:.4rem" }, T("recap_open")); a.addEventListener("click", (e) => { e.preventDefault(); t.hidden = true; link(); }); t.appendChild(a); }
+    t.hidden = false; clearTimeout(REC.toastTimer); REC.toastTimer = setTimeout(() => { t.hidden = true; }, 12000);
+  }
+  $("btn-recap").addEventListener("click", async () => {
+    try {
+      const r = await api("/api/recap", { method: "POST" });
+      toast({ head: T("recap_ok"), path: r.path }, "", () => { showTab("recap"); openRecap(r.id); });
+    } catch (e) {
+      toast({ head: e.status === 409 ? T("recap_409") : TF("recap_err", e.message) }, "err");
+    }
+  });
+  async function loadRecaps() {
+    let list = [];
+    try { list = await api("/api/recaps"); } catch (e) { showError(TF("recap_err", e.message)); return; }
+    const tb = $("recap-rows"); clear(tb);
+    $("recap-empty").hidden = list.length > 0; $("recap-table").hidden = !list.length;
+    list.forEach((r) => {
+      const tr = el("tr"); tr.appendChild(el("td", {}, r.program));
+      tr.appendChild(el("td", {}, r.created ? String(r.created).replace("T", " ").slice(0, 19) : r.id));
+      tr.appendChild(el("td", {}, Number(r.duration_virtual_s || 0).toFixed(1) + " s"));
+      const td = el("td"); const b = el("button", { type: "button" }, T("recap_open_row")); b.addEventListener("click", () => openRecap(r.id)); td.appendChild(b); tr.appendChild(td);
+      tb.appendChild(tr);
+    });
+  }
+  async function openRecap(id) {
+    recapStop();
+    $("recap-detail").hidden = false; $("recap-title").textContent = T("recap_loading");
+    try {
+      const [m, d] = await Promise.all([api("/api/recaps/" + encodeURIComponent(id)), api("/api/recaps/" + encodeURIComponent(id) + "/data")]);
+      REC.id = id; REC.meta = m.recap || {}; REC.sum = m.summary || {}; REC.data = d;
+      d.samples.sort((a, b) => a.t_virtual_s - b.t_virtual_s);
+      REC.frames = (d.frames || []).map((f) => parseInt(f, 10)).filter((n) => !isNaN(n)).sort((a, b) => a - b);
+      const last = d.samples.length ? d.samples[d.samples.length - 1].t_virtual_s : 0;
+      REC.dur = Math.max(Number(REC.meta.duration_virtual_s || 0), last, 0.1); REC.t = 0;
+    } catch (e) { $("recap-title").textContent = TF("recap_err", e.message); return; }
+    $("recap-title").textContent = (REC.meta.program || id) + " — " + REC.id;
+    $("rp-bar").max = String(Math.round(REC.dur * 1000)); $("rp-t").max = String(REC.dur);
+    $("rp-dur").textContent = "/ " + REC.dur.toFixed(1) + " s";
+    Object.values(REC.charts).forEach((c) => c.destroy()); REC.charts = {};
+    recapNpuMarks(); recapCharts(); recapBilan(); recapRender();
+  }
+  function recapCharts() {
+    const smp = REC.data.samples, ts = smp.map((s) => s.t_virtual_s);
+    const grid = { stroke: cssVar("--grid"), width: 1 }, axis = cssVar("--muted");
+    const mk = (host, keys, get, max) => {
+      const box = $(host); clear(box);
+      const series = [{}].concat(keys.map((k, i) => ({ label: k, stroke: palCol(i), width: 2 })));
+      const data = [ts].concat(keys.map((k) => smp.map((s) => get(s, k))));
+      const lg = el("div", { class: "rc-legend" });
+      keys.forEach((k, i) => { const it = el("span", { class: "rc-leg" }); const sw = el("i"); sw.style.background = palCol(i); it.appendChild(sw); it.appendChild(document.createTextNode(k)); lg.appendChild(it); });
+      const plot = el("div"); box.appendChild(plot); box.appendChild(lg);
+      return new uPlot({
+        width: Math.max(280, box.clientWidth || 400), height: 180, series,
+        scales: { x: { time: false, range: () => [0, REC.dur] }, y: { range: max ? [0, max] : (u, a, b) => [0, Math.max(1, b * 1.15)] } },
+        axes: [{ stroke: axis, grid, ticks: grid }, { stroke: axis, grid, ticks: grid }],
+        legend: { show: false }, cursor: { drag: { x: false, y: false } },
+        hooks: {
+          draw: [(u) => { const x = u.valToPos(REC.t, "x", true), c = u.ctx; c.save(); c.strokeStyle = cssVar("--fg"); c.lineWidth = 2; c.beginPath(); c.moveTo(x, u.bbox.top); c.lineTo(x, u.bbox.top + u.bbox.height); c.stroke(); c.restore(); }],
+          ready: [(u) => { u.over.addEventListener("click", (e) => { recapSeek(u.posToVal(e.clientX - u.over.getBoundingClientRect().left, "x")); }); }],
+        },
+      }, data, plot);
+    };
+    const cores = Object.keys((smp[0] || {}).cores || {}), mems = Object.keys((smp[0] || {}).memory || {}).filter((k) => !((REC.sum.memory || {})[k] || {}).alias_of).filter((k) => smp.some((s) => ((s.memory || {})[k] || {}).watermark_bytes > 0));
+    REC.charts.load = mk("rc-load", cores, (s, k) => ((s.cores || {})[k] || {}).load_pct ?? null, 100);
+    REC.charts.mem = mk("rc-mem", mems, (s, k) => { const m = (s.memory || {})[k]; return m && m.size ? 100 * (m.watermark_bytes ?? m.static_bytes ?? 0) / m.size : null; }, 100);
+  }
+  function recapNpuMarks() {      // une graduation par job sur la barre de temps (pas de liste)
+    const c = $("rp-npubar"), w = c.width = 1000, h = c.height = 10, g = c.getContext("2d");
+    g.clearRect(0, 0, w, h); g.fillStyle = cssVar("--s2");
+    REC.data.npu.forEach((j) => { g.globalAlpha = 0.5; g.fillRect(Math.min(w - 1, Math.round(j.t_start / REC.dur * w)), 0, 1, h); });
+    g.globalAlpha = 1; c.hidden = !REC.data.npu.length;
+  }
+  function recapSeek(t) { REC.t = Math.min(REC.dur, Math.max(0, Number(t) || 0)); recapRender(); }
+  function recapRender() {
+    if (!REC.data) return;
+    const t = REC.t, d = REC.data;
+    $("rp-bar").value = String(Math.round(t * 1000));
+    if (document.activeElement !== $("rp-t")) $("rp-t").value = t.toFixed(2);
+    Object.values(REC.charts).forEach((c) => c.redraw(false, false));
+    // pile : dernier échantillon <= t
+    let cur = null; for (const s of d.samples) { if (s.t_virtual_s <= t) cur = s; else break; }
+    const st = $("rp-stack"); clear(st);
+    if (cur) { const parts = Object.entries(cur.memory || {}).filter(([, m]) => m.watermark_bytes != null && m.size).map(([k, m]) => k + " " + fmtB(m.watermark_bytes) + "/" + fmtB(m.size)); st.textContent = T("recap_stack") + " : " + parts.join(" · "); }
+    // UART jusqu'à t
+    const u = d.uart.filter((l) => l.t <= t).slice(-300), pre = $("rp-uart");
+    const stick = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 20;
+    pre.textContent = u.map((l) => "[" + Number(l.t).toFixed(3) + "] " + (l.core ? l.core + " " : "") + l.text).join("\n");
+    if (stick) pre.scrollTop = pre.scrollHeight;
+    $("rp-events").textContent = d.events.filter((e) => e.t <= t).slice(-60).map((e) => "[" + Number(e.t).toFixed(3) + "] " + e.kind + " " + (e.core || "") + " " + evText(e)).join("\n");
+    // NPU
+    const np = $("rp-npu"); clear(np);
+    if (!d.npu.length) np.textContent = T("recap_nonpu");
+    else {
+      const done = d.npu.filter((j) => j.t_end != null && j.t_end <= t).length, run = d.npu.filter((j) => j.t_start <= t && (j.t_end == null || t < j.t_end));
+      np.textContent = TF("recap_npu_count", done, d.npu.length) + (run.length ? " · " + TF("recap_npu_run", run.length) : "");
+    }
+    // image la plus proche
+    const img = $("rp-frame"); let best = null, bd = Infinity;
+    REC.frames.forEach((f) => { const dd = Math.abs(f - t * 1000); if (dd < bd) { bd = dd; best = f; } });
+    img.hidden = best == null; $("rp-noframe").textContent = best == null ? T("recap_noframe") : "";
+    if (best != null) { const u2 = "/api/recaps/" + encodeURIComponent(REC.id) + "/frames/" + best + ".png"; if (img.getAttribute("src") !== u2) img.setAttribute("src", u2); img.classList.toggle("rot180", $("display-rot") ? $("display-rot").checked : true); img.alt = best + " ms"; }
+  }
+  function recapStop() { REC.playing = false; cancelAnimationFrame(REC.raf); const b = $("rp-play"); if (b) b.textContent = "▶"; }
+  function recapTick(now) {
+    if (!REC.playing) return;
+    REC.t += (now - REC.last) / 1000 * Number($("rp-speed").value); REC.last = now;
+    if (REC.t >= REC.dur) { REC.t = REC.dur; recapRender(); recapStop(); return; }
+    recapRender(); REC.raf = requestAnimationFrame(recapTick);
+  }
+  $("rp-play").addEventListener("click", () => {
+    if (!REC.data) return;
+    if (REC.playing) { recapStop(); return; }
+    if (REC.t >= REC.dur) REC.t = 0;
+    REC.playing = true; $("rp-play").textContent = "⏸"; REC.last = performance.now(); REC.raf = requestAnimationFrame(recapTick);
+  });
+  $("rp-bar").addEventListener("input", () => recapSeek(Number($("rp-bar").value) / 1000));
+  $("rp-t").addEventListener("change", () => recapSeek($("rp-t").value));
+  function recapBilan() {
+    const box = $("recap-bilan"); clear(box); const s = REC.sum || {};
+    box.appendChild(el("h2", {}, T("recap_bilan")));
+    const tr = (REC.meta && REC.meta.truncated) || []; if (tr.length) box.appendChild(el("p", { class: "muted" }, TF("recap_trunc", [].concat(tr).join(", "))));
+    const cst = s.constats || [];
+    if (!cst.length) box.appendChild(el("p", { class: "muted" }, T("recap_noconst")));
+    ["bloquant", "ameliorable", "non_utilise"].forEach((k) => {
+      const items = cst.filter((c) => c.niveau === k); if (!items.length) return;
+      box.appendChild(el("h3", {}, T("recap_k_" + k) + " (" + items.length + ")"));
+      items.forEach((c) => { const d = el("div", { class: "cst " + k }); d.appendChild(el("b", {}, c.sujet || "")); d.appendChild(document.createTextNode(TC(c.code, c.params, c.detail || "") + (c.valeur != null && c.valeur !== "" ? " — " + (typeof c.valeur === "number" ? Math.round(c.valeur * 100) / 100 : c.valeur) + (c.unite ? " " + c.unite : "") : ""))); box.appendChild(d); });
+    });
+    const tbl = (title, head, rows) => { if (!rows.length) return; box.appendChild(el("h3", {}, title)); const t = el("table"); const h = el("tr"); head.forEach((x) => h.appendChild(el("th", {}, x))); t.appendChild(h); rows.forEach((r) => { const q = el("tr"); r.forEach((x) => q.appendChild(el("td", {}, String(x)))); t.appendChild(q); }); box.appendChild(t); };
+    const f1 = (v) => v == null ? "—" : Number(v).toFixed(1) + " %";
+    tbl(T("recap_cores"), ["", T("recap_load_mean"), T("recap_load_max"), T("recap_load_p95"), T("recap_wfi")], Object.entries(s.cores || {}).map(([k, c]) => [k, f1(c.load_mean_pct), f1(c.load_max_pct), f1(c.load_p95_pct), f1(c.wfi_mean_pct)]));
+    tbl(T("recap_memory"), ["", "size", "static", T("recap_peak"), "%"], Object.entries(s.memory || {}).filter(([, m]) => !m.alias_of).map(([k, m]) => [k, fmtB(m.size), fmtB(m.static_bytes), fmtB(m.peak_bytes), f1(m.peak_pct)]));
+    tbl(T("recap_stackh"), ["", "watermark", "available", "%"], Object.entries(s.stack || {}).map(([k, m]) => [k, fmtB(m.watermark_bytes), fmtB(m.available_bytes), f1(m.pct)]));
+    const n = s.npu;
+    if (n) {
+      box.appendChild(el("h3", {}, T("recap_npuh")));
+      if (n.available === false) box.appendChild(el("p", { class: "muted" }, TF("recap_npu_off", n.raison || n.reason || "—")));
+      else {
+        const f2 = (v) => v == null ? "—" : Math.round(Number(v) * 100) / 100;
+        box.appendChild(el("p", {}, TF("recap_npu_jobs", n.jobs ?? 0) + " — " + f2(n.jobs_per_virtual_s) + " " + T("recap_npu_rate") + " — " + f2(n.ops_mean) + " " + T("recap_npu_ops") + " — " + T("recap_npu_worker") + " " + f2(n.worker_real_ms_mean) + " ms"));
+        box.appendChild(el("p", { class: "muted" }, T("recap_npu_nodur")));
+        if (n.cores) {
+          const act = Object.entries(n.cores).filter(([, c]) => c && c.jobs > 0);
+          if (act.length) tbl(T("recap_npuh") + " / " + T("recap_cores"), ["", "jobs", "jobs/s", "ops", "ms PC"], act.map(([k, c]) => [k, c.jobs, f2(c.jobs_per_virtual_s), f2(c.ops_mean), f2(c.worker_real_ms_mean)]));
+          else box.appendChild(el("p", { class: "muted" }, T("recap_npu_none")));
+        }
+      }
+    }
+    const fid = (REC.meta || {}).fidelite;
+    if (fid) {
+      const lim = el("div", { class: "limits" }); lim.appendChild(el("h3", {}, T("recap_limits")));
+      const fmtV = (v) => {
+        if (v === true) return T("recap_on"); if (v === false) return T("recap_off");
+        if (v === null || v === undefined || v === "") return "—";
+        return String(v);
+      };
+      const valNode = (v) => {        // chemin : nom du fichier, chemin complet au survol
+        const str = fmtV(v);
+        if (typeof v === "string" && /^[A-Za-z]:[\\/]|^\//.test(v)) return el("span", { title: v }, v.split(/[\\/]/).filter(Boolean).pop() || v);
+        return document.createTextNode(str);
+      };
+      const listOf = (o) => { const ul = el("ul"); (Array.isArray(o) ? o.map((x) => [null, x]) : Object.entries(o)).forEach(([kk, vv]) => { const li = el("li"); if (kk) li.appendChild(el("b", {}, kk + " : ")); if (vv && typeof vv === "object") li.appendChild(listOf(vv)); else li.appendChild(valNode(vv)); ul.appendChild(li); }); return ul; };
+      const add = (k, v) => { if (v && typeof v === "object") lim.appendChild(listOf(v)); else lim.appendChild(el("p", {}, (k ? k + " : " : "") + fmtV(v))); };
+      const fc = (REC.meta || {}).fidelite_codes || {};
+      const fidT = Object.assign({}, fid); Object.keys(fc).forEach((k) => { if (typeof fid[k] === "string") fidT[k] = TC(fc[k].code, fc[k].params, fid[k]); });
+      add("", fidT); box.appendChild(lim);
+    }
+  }
+
+  // ---------- guide intégré (Markdown servi par /api/guide, rendu minimal sans bibliothèque) ----------
+  const GUIDE = { list: null, id: null, cur: null };
+  const TABNAMES = { importer: "import", simulation: "sim", "récap": "recap", recap: "recap", "vérification": "verify", verification: "verify", programmes: "programs", tests: "tests", compilation: "build", guide: "guide" };
+  const HELP_KW = { import: "importer", sim: "lancer", recap: "récap" };
+  const escH = (t) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  const slug = (t) => t.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+  const plainMd = (t) => t.replace(/`/g, "").replace(/\*+/g, "").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1");
+  function mdInline(t) {
+    const codes = [];
+    t = t.replace(/`([^`]+)`/g, (_, c) => { codes.push("<code>" + escH(c) + "</code>"); return "\u0000" + (codes.length - 1) + "\u0000"; });
+    t = escH(t);
+    t = t.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, a, u) => /^(https?:\/\/|#|\/|[\w./-]+$)/.test(u) ? '<a href="' + u + '"' + (/^https?:/.test(u) ? ' target="_blank" rel="noopener"' : "") + ">" + a + "</a>" : a);
+    t = t.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>").replace(/(^|[\s(])\*([^*\s][^*]*)\*/g, "$1<em>$2</em>");
+    t = t.replace(/(onglets?\s+(?:<strong>)?)(Importer|Simulation|Récap|Recap|Vérification|Programmes|Tests|Compilation|Guide)(<\/strong>)?/g,
+      (m, pre, n, post) => pre + '<a href="#" data-gotab="' + TABNAMES[n.toLowerCase()] + '">' + n + "</a>" + (post || ""));
+    return t.replace(/\u0000(\d+)\u0000/g, (_, i) => codes[+i]);
+  }
+  function mdRender(md) {
+    const L = md.replace(/\r/g, "").split("\n"), out = [], toc = []; let i = 0, para = [];
+    const flush = () => { if (para.length) { out.push("<p>" + mdInline(para.join(" ")) + "</p>"); para = []; } };
+    const cells = (r) => r.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
+    while (i < L.length) {
+      const ln = L[i]; let m;
+      if ((m = /^```\s*(\S*)/.exec(ln))) { flush(); const buf = []; i++; while (i < L.length && !/^```/.test(L[i])) buf.push(L[i++]); i++;
+        out.push('<div class="codeblock"><button type="button" class="copy" data-copy>' + escH(T("guide_copy")) + "</button><pre><code>" + escH(buf.join("\n")) + "</code></pre></div>"); continue; }
+      if ((m = /^(#{1,6})\s+(.*)$/.exec(ln))) { flush(); const lv = m[1].length, txt = plainMd(m[2]), id = slug(txt);
+        if (lv >= 2 && lv <= 3) toc.push({ lv, txt, id });
+        out.push("<h" + lv + ' id="g-' + id + '">' + mdInline(m[2]) + "</h" + lv + ">"); i++; continue; }
+      if (/^\s*\|.*\|\s*$/.test(ln) && i + 1 < L.length && /^\s*\|?[\s:|-]+\|[\s:|-]*$/.test(L[i + 1])) { flush(); const hd = cells(ln); i += 2; const rows = [];
+        while (i < L.length && /^\s*\|.*\|\s*$/.test(L[i])) rows.push(cells(L[i++]));
+        out.push("<table><thead><tr>" + hd.map((c) => "<th>" + mdInline(c) + "</th>").join("") + "</tr></thead><tbody>" + rows.map((r) => "<tr>" + r.map((c) => "<td>" + mdInline(c) + "</td>").join("") + "</tr>").join("") + "</tbody></table>"); continue; }
+      if (/^\s*([-*]|\d+\.)\s+/.test(ln)) { flush(); const ord = /^\s*\d+\./.test(ln), items = [];
+        while (i < L.length && /^\s*([-*]|\d+\.)\s+/.test(L[i])) { let t = L[i++].replace(/^\s*([-*]|\d+\.)\s+/, ""); while (i < L.length && /^\s{2,}\S/.test(L[i]) && !/^\s*([-*]|\d+\.)\s+/.test(L[i])) t += " " + L[i++].trim(); items.push(t); }
+        out.push((ord ? "<ol>" : "<ul>") + items.map((t) => "<li>" + mdInline(t) + "</li>").join("") + (ord ? "</ol>" : "</ul>")); continue; }
+      if (/^\s*>\s?/.test(ln)) { flush(); const b = []; while (i < L.length && /^\s*>\s?/.test(L[i])) b.push(L[i++].replace(/^\s*>\s?/, "")); out.push("<blockquote>" + mdInline(b.join(" ")) + "</blockquote>"); continue; }
+      if (!ln.trim()) { flush(); i++; continue; }
+      para.push(ln.trim()); i++;
+    }
+    flush(); return { html: out.join("\n"), toc };
+  }
+  function guideScroll(anchor) {
+    if (!anchor) return; const t = $("guide-doc").querySelector("#g-" + CSS.escape(anchor)); if (t) t.scrollIntoView({ block: "start" });
+  }
+  async function openGuide(id, anchor) {
+    const msg = $("guide-msg"), doc = $("guide-doc"), toc = $("guide-toc"); clear(doc); clear(toc); msg.hidden = true; $("guide-lang").hidden = true;
+    try {
+      const g = await api("/api/guide/" + encodeURIComponent(id) + "?lang=" + LANG); GUIDE.id = id;
+      $("guide-lang").hidden = !(g.lang && g.lang !== LANG); $("guide-sel").value = id; $("guide-sel").title = g.title_code ? TC(g.title_code, {}, g.title || "") : (g.title || "");
+      const r = mdRender(g.markdown || ""); doc.innerHTML = r.html;   // markdown échappé par mdRender
+      toc.appendChild(el("strong", {}, T("guide_toc")));
+      r.toc.forEach((h) => { const a = el("a", { href: "#g-" + h.id, class: "lv" + h.lv }, h.txt); a.addEventListener("click", (e) => { e.preventDefault(); guideScroll(h.id); }); toc.appendChild(a); });
+      guideScroll(anchor);
+    } catch (e) { msg.hidden = false; msg.textContent = T("guide_na") + " (" + e.message + ")"; }
+  }
+  async function loadGuide(id, kw) {
+    const sel = $("guide-sel"), msg = $("guide-msg");
+    if (!GUIDE.list) {
+      try { GUIDE.list = await api("/api/guide"); } catch (e) { GUIDE.list = null; msg.hidden = false; msg.textContent = T("guide_na"); clear($("guide-doc")); clear($("guide-toc")); return; }
+      clear(sel); GUIDE.list.forEach((g) => { const o = el("option", { value: g.id }, (g.title_code ? TC(g.title_code, {}, g.title) : g.title) + (g.available ? "" : " — " + T("guide_soon"))); if (!g.available) o.disabled = true; sel.appendChild(o); });
+    }
+    const first = GUIDE.list.find((g) => g.available); const want = id && GUIDE.list.some((g) => g.id === id && g.available) ? id : (GUIDE.id || (first && first.id));
+    if (!want) { msg.hidden = false; msg.textContent = T("guide_soon"); return; }
+    await openGuide(want, null);
+    if (kw) { const h = [...$("guide-doc").querySelectorAll("h2,h3")].find((x) => slug(x.textContent).includes(slug(kw))); if (h) h.scrollIntoView({ block: "start" }); }
+  }
+  $("guide-sel").addEventListener("change", () => openGuide($("guide-sel").value));
+  $("guide-doc").addEventListener("click", (e) => {
+    const g = e.target.closest("[data-gotab]"); if (g) { e.preventDefault(); showTab(g.dataset.gotab); return; }
+    const c = e.target.closest("[data-copy]"); if (c) {
+      const txt = c.parentElement.querySelector("code").textContent;
+      const done = () => { c.textContent = T("guide_copied"); setTimeout(() => { c.textContent = T("guide_copy"); }, 1500); };
+      try { navigator.clipboard.writeText(txt).then(done, done); } catch (_) { done(); }
+    }
+  });
+  ["import", "sim", "recap"].forEach((v) => {
+    const h = document.querySelector("#view-" + v + " h2"); if (!h) return;
+    const b = el("button", { type: "button", class: "help", title: T("guide_help"), "aria-label": T("guide_help") }, "?");
+    b.addEventListener("click", () => { showTab("guide"); loadGuide("programme", HELP_KW[v]); });
+    h.appendChild(b);
+  });
+  const WEL_KEY = "e7twin-welcome";
+  { let seen = null; try { seen = localStorage.getItem(WEL_KEY); } catch (_) { /* ignoré */ }
+    $("welcome").hidden = !!seen;
+    $("wel-close").addEventListener("click", () => { $("welcome").hidden = true; try { localStorage.setItem(WEL_KEY, "1"); } catch (_) { /* ignoré */ } });
+    $("wel-guide").addEventListener("click", (e) => { e.preventDefault(); showTab("guide"); }); }
+
   init();
 })();

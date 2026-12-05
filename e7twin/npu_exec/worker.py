@@ -34,6 +34,7 @@ import struct
 import subprocess
 import sys
 import threading
+import time
 from dataclasses import dataclass, field
 
 MAX_FRAME = 64 << 20
@@ -145,6 +146,7 @@ def _run(st, key, config, cms, bases, ro, rw, rodata) -> str:
     from .memory import BusFault, Regions, SparseBus
     from . import cms as cmsmod
 
+    t0 = time.perf_counter()
     cached = st.cache.get(key)
     if ro and cached is None:
         if set(rodata) != set(ro):
@@ -184,7 +186,8 @@ def _run(st, key, config, cms, bases, ro, rw, rodata) -> str:
     if dump:
         _dump(dump, "job_last", st.jobs, cms, config, bases, {i: bytes(b) for i, (b, _) in rw_bufs.items()})
     st.jobs += 1
-    out = [f"OK {estimate_cycles(stats)}"]
+    # OK <cycles> <ops de la command stream> <temps réel du job dans le worker, ms> (champs 2-3 optionnels côté client)
+    out = [f"OK {estimate_cycles(stats)} {sum(stats.ops.values())} {(time.perf_counter() - t0) * 1000:.1f}"]
     for i, (buf, before) in rw_bufs.items():
         for addr, data in _diff(before, bytes(buf), bases[i]):
             out.append(f"W {addr:x} {base64.b64encode(data).decode()}")
@@ -235,6 +238,8 @@ class WorkerError(Exception):
 class JobResult:
     cycles: int
     writes: list[tuple[int, bytes]] = field(default_factory=list)
+    ops: int = 0          # opérations de la command stream
+    real_ms: float = 0.0  # temps réel passé dans le worker
 
 
 class WorkerClient:
@@ -309,7 +314,8 @@ class WorkerClient:
             raise WorkerError(kind, msg[0] if msg else "")
         if not lines[0].startswith("OK "):
             raise WorkerError("Protocol", resp[:200])
-        res = JobResult(int(lines[0].split()[1]))
+        f = lines[0].split()
+        res = JobResult(int(f[1]), ops=int(f[2]) if len(f) > 2 else 0, real_ms=float(f[3]) if len(f) > 3 else 0.0)
         for ln in lines[1:]:
             _, a, b = ln.split()
             res.writes.append((int(a, 16), base64.b64decode(b)))

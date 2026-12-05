@@ -198,7 +198,7 @@ def gui(tmp_path, monkeypatch):
 
 def test_examples_route(gui):
     ex = gui.get("/api/examples").json()
-    assert ex and all(set(e) == {"name", "cores", "description", "elf", "elfs", "built"} for e in ex)
+    assert ex and all(set(e) == {"name", "cores", "description", "desc_code", "elf", "elfs", "built"} for e in ex)
     assert all(c in ("m55_hp", "m55_he") for e in ex for c in e["cores"])
     names = [e["name"] for e in ex]
     assert len(names) == len(set(names))
@@ -948,3 +948,21 @@ def test_camera_image_route(lnk):
     assert lnk.post("/api/camera/image?name=x&w=6&h=4", content=b"abc").status_code == 422
     assert lnk.post("/api/camera/image?name=x&w=7&h=4", content=b"\0" * 84).status_code == 422
     assert any(c["name"] == "sn_ap" for c in lnk.get("/api/camera").json())
+
+
+def test_guides(client, tmp_path, monkeypatch):
+    from e7twin import server as S
+    lst = client.get("/api/guide").json()
+    assert [g["id"] for g in lst] == ["programme", "aidge"]
+    assert all({"id", "title", "available"} <= set(g) for g in lst)
+    f = tmp_path / "g.md"
+    f.write_text("# Titre\n\ntexte é", encoding="utf-8")
+    monkeypatch.setitem(S.GUIDES, "programme", (f, "T"))
+    r = client.get("/api/guide/programme").json()
+    assert r["id"] == "programme" and "é" in r["markdown"]
+    assert client.get("/api/guide/inconnu").status_code == 404
+    monkeypatch.setitem(S.GUIDES, "aidge", (tmp_path / "absent.md", "A"))
+    assert client.get("/api/guide/aidge").status_code == 404
+    assert [g["available"] for g in client.get("/api/guide").json()] == [True, False]
+    assert client.get("/api/guide/..%2F..%2FCLAUDE").status_code == 404
+    assert client.get("/api/guide/../CLAUDE.md").status_code == 404

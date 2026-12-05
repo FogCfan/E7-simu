@@ -31,6 +31,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from e7twin import board as boardmod
+from e7twin.i18n import CodedError
 from e7twin import toolchain
 from e7twin.renode import stubs
 
@@ -45,6 +46,9 @@ _PROMPT = re.compile(rb"\((?:monitor|[\w.]+)\) $")
 _MHU_EVT = re.compile(
     r"MHU_EVT t_us=(?P<t>\d+) link=(?P<link>\S+) kind=(?P<kind>\w+) src=(?P<src>\S+) dst=(?P<dst>\S+) "
     r"ch=(?P<ch>\d+) val=(?P<val>0x[0-9A-Fa-f]+)")
+_NPU_JOB = re.compile(
+    r"NPU_JOB core=(?P<core>\S+) t_start_us=(?P<t0>\d+) t_end_us=(?P<t1>\d+) ok=(?P<ok>[01]) ops=(?P<ops>\d+) "
+    r"real_ms=(?P<ms>[\d.]+) cycles=(?P<cyc>\d+)")
 _UNMAPPED = re.compile(
     r"\[(?P<cpu>\w+): (?P<pc>0x[0-9A-Fa-f]+)\](?: \(tag: '[^']*'\))? (?P<acc>Read|Write)(?P<sz>Byte|Word|DoubleWord|QuadWord)"
     r" (?:from|to) non existing peripheral at (?P<addr>0x[0-9A-Fa-f]+)(?:, (?:returning|value) (?P<val>0x[0-9A-Fa-f]+))?")
@@ -52,7 +56,7 @@ _SIZES = {"Byte": 1, "Word": 2, "DoubleWord": 4, "QuadWord": 8}
 _VTIME = re.compile(r"Elapsed Virtual Time:\s*(\d+):(\d+):(\d+)\.(\d+)")
 
 
-class SimError(RuntimeError):
+class SimError(CodedError, RuntimeError):
     """Erreur de pilotage Renode, d'environnement ou d'image."""
 
 
@@ -191,7 +195,7 @@ def assign_core(path: str | Path, b: boardmod.Board | None = None, *, core: str 
     b = b or boardmod.load()
     path = Path(path)
     if not path.is_file():
-        raise SimError(f"ELF introuvable : {path}")
+        raise SimError("sim.elf_missing", path=path)
     segs = _elf_segments(path)
     rom = [a for a, _ in segs if (r := b.region_at(a, "m55_hp") or b.region_at(a, "m55_he")) is not None
            and r.kind in ("mram", "xip")]
@@ -204,7 +208,7 @@ def assign_core(path: str | Path, b: boardmod.Board | None = None, *, core: str 
                 overflow += paddr + size > s.end
     if core is not None:
         if not rom:
-            raise SimError(f"{path.name} : aucun segment chargé en MRAM/OSPI")
+            raise SimError("sim.no_nvm_segment", name=path.name)
         return core, min(rom)
     outside = len(rom) - sum(len(v) for v in hits.values()) + overflow  # hors de tout slot, ou débordant du slot
     if len(hits) == 1 and outside == 0:
@@ -218,10 +222,9 @@ def assign_core(path: str | Path, b: boardmod.Board | None = None, *, core: str 
         if len(cands) == 1:
             return cands[0], base
     if not hits:
-        raise SimError(f"{path.name} : aucun segment chargé dans un slot ATOC MRAM/OSPI "
-                       f"({', '.join(f'{s.name}@{s.base:#x}' for s in b.atoc_slots)})")
+        raise SimError("sim.no_atoc_slot", name=path.name, slots=', '.join(f'{s.name}@{s.base:#x}' for s in b.atoc_slots))
     if len(hits) > 1:
-        raise SimError(f"{path.name} : segments dans les slots de plusieurs cœurs {sorted(hits)}")
+        raise SimError("sim.multi_slot", name=path.name, cores=sorted(hits))
     c = next(iter(hits))
     return c, min(hits[c])
 
@@ -238,10 +241,10 @@ def parse_atoc(path: str | Path, b: boardmod.Board | None = None) -> list[Image]
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as e:
-        raise SimError(f"ATOC illisible ({path}) : {e}") from e
+        raise SimError("sim.atoc_unreadable", path=path, error=e) from e
     entries = data.get("entries", data) if isinstance(data, dict) else {}
     if not isinstance(entries, dict) or not entries:
-        raise SimError(f"ATOC {path} : aucune entrée")
+        raise SimError("sim.atoc_empty", path=path)
     images: list[Image] = []
     for name, e in entries.items():
         if not isinstance(e, dict) or "cpu_id" not in e:
@@ -251,16 +254,16 @@ def parse_atoc(path: str | Path, b: boardmod.Board | None = None) -> list[Image]
             continue  # A32 / SE : non exécutés en v1
         binary = path.parent / str(e.get("binary", ""))
         if not binary.is_file():
-            raise SimError(f"ATOC {name} : binaire introuvable : {binary}")
+            raise SimError("sim.atoc_bin_missing", name=name, binary=binary)
         addr_s = e.get("mramAddress", e.get("loadAddress"))
         addr = int(addr_s, 0) if isinstance(addr_s, str) else addr_s
         flags = [str(f).lower() for f in e.get("flags", [])]
         img = Image(core, binary, boot="boot" in flags, load_address=addr, vtor=addr)
         if not img.is_elf and addr is None:
-            raise SimError(f"ATOC {name} : .bin sans mramAddress/loadAddress")
+            raise SimError("sim.atoc_no_addr", name=name)
         images.append(img)
     if not images:
-        raise SimError(f"ATOC {path} : aucune image M55 (HP/HE)")
+        raise SimError("sim.atoc_no_m55", path=path)
     return images
 
 
@@ -448,7 +451,7 @@ class Monitor:
             self.proc = subprocess.Popen(args, cwd=REPO, stdout=self.log, stderr=subprocess.STDOUT, **extra)
         except OSError as e:
             self.log.close()
-            raise SimError(f"impossible de lancer Renode ({renode}) : {e}") from e
+            raise SimError("sim.renode_launch", renode=renode, error=e) from e
         _LIVE.add(self)
         _assign_kill_on_close_job(self.proc)
         self.sock: socket.socket | None = None
@@ -462,7 +465,7 @@ class Monitor:
                 time.sleep(0.1)
         if self.sock is None:
             self.close()
-            raise SimError(f"monitor Renode injoignable sur le port {port} (log : {log})")
+            raise SimError("sim.monitor_unreachable", port=port, log=log)
         try:
             self._read_prompt(60.0)  # bannière + prompt : Renode est prêt (et c'est bien lui qui répond)
         except SimError:
@@ -482,17 +485,17 @@ class Monitor:
                 c = self.sock.recv(65536)
             except socket.timeout:
                 if self.proc.poll() is not None:
-                    raise SimError("Renode s'est arrêté (voir le log)")
+                    raise SimError("sim.renode_stopped")
                 continue
             except OSError as e:
                 raise SimError(self.lost_message(e)) from e
             if not c:
-                raise SimError("Renode a fermé le monitor (voir le log)")
+                raise SimError("sim.monitor_closed")
             buf += c
             if _PROMPT.search(buf):
                 break
         else:
-            raise SimError(f"délai dépassé en attendant le prompt Renode ({timeout:.0f} s)")
+            raise SimError("sim.prompt_timeout", timeout=f"{timeout:.0f}")
         return _TELNET_IAC.sub(b"", buf).decode("utf-8", "replace")
 
     def cmd(self, line: str, timeout: float = 120.0) -> str:
@@ -624,6 +627,7 @@ class Session:
         self._log_off = 0
         self._scan_lock = threading.Lock()
         self._mhu_q: list[MhuEvent] = []
+        self._npu_q: list[dict] = []
         self._aborts: list[str] = []
         self._unmapped_q: list[UnmappedAccess] = []
         self._unmapped_faults: list[UnmappedAccess] = []
@@ -653,7 +657,7 @@ class Session:
         if self._mon is not None:
             return
         if self._renode is None or not Path(self._renode).is_file():
-            raise SimError("Renode introuvable (voir `e7twin doctor`)")
+            raise SimError("sim.renode_missing")
         # Démarrage du monitor : le port libre choisi peut être pris entre-temps (autre session/processus) ; on
         # réessaie avec un autre port (3 essais) sauf si l'appelant en impose un. Seul le DÉMARRAGE est rejoué :
         # une commande qui échoue ensuite (vrai échec fonctionnel) n'est jamais rejouée.
@@ -708,7 +712,7 @@ class Session:
                     self._mon.cmd(f'emulation RemoveTerminal "term_{uart}"')
                 except SimError:
                     pass
-        raise SimError(f"terminal socket {uart} : aucun port utilisable ({err})")
+        raise SimError("sim.uart_no_port", uart=uart, error=err)
 
     def _start_npu_worker(self) -> int | None:
         """Worker Ethos-U55 (e7twin.npu_exec.worker) ; None si numpy/Vela manquent (le NPU reste alors non mappé)."""
@@ -755,9 +759,9 @@ class Session:
 
     def load_image(self, img: Image) -> None:
         if img.core not in self._cpus:
-            raise SimError(f"cœur non exécutable : {img.core!r} (exécutables : {sorted(self._cpus)})")
+            raise SimError("sim.core_not_exec", core=img.core, allowed=sorted(self._cpus))
         if not Path(img.path).is_file():
-            raise SimError(f"image introuvable : {img.path}")
+            raise SimError("sim.image_missing", path=img.path)
         self._open()
         if self._booted:
             # machine déjà démarrée : recharger par-dessus ferait redémarrer le cœur sur un état sale (RAM, périphériques,
@@ -768,13 +772,13 @@ class Session:
         if img.is_elf:
             core, base = assign_core(img.path, self.board, core=img.core if img.force_core else None)
             if core != img.core:
-                raise SimError(f"{Path(img.path).name} est lié pour {core} (slot MRAM) mais chargé sur {img.core}")
+                raise SimError("sim.linked_other_core", name=Path(img.path).name, core=core, img_core=img.core)
             # useVirtualAddress=false : adresses de CHARGEMENT (LMA) ; les ELF du SDK sont liés en TCM
             m.cmd(f"sysbus LoadELF @{self._rel(Path(img.path))} false {cpu}")
             img.vtor = img.vtor if img.vtor is not None else base
         else:
             if img.load_address is None:
-                raise SimError(f"{img.path} : .bin sans adresse de chargement")
+                raise SimError("sim.bin_no_addr", path=img.path)
             m.cmd(f"sysbus LoadBinary @{self._rel(Path(img.path))} {img.load_address:#x} {cpu}")
             img.vtor = img.vtor if img.vtor is not None else img.load_address
         m.cmd(f"{cpu} VectorTableOffset {img.vtor:#x}")
@@ -859,7 +863,7 @@ class Session:
                 hit = True
             (done if hit else missing).append(name)
         if missing:
-            raise SimError(f"--stub-fn : fonction(s) introuvable(s) dans les images chargées : {', '.join(missing)}")
+            raise SimError("sim.stub_fn_missing", names=', '.join(missing))
         self.stubbed_fns = done
         print(f"AVERTISSEMENT : fonctions neutralisées (bx lr) : {', '.join(done)} - ne reflète pas la carte "
               f"(contournement --stub-fn, voir docs/FIDELITE.md)", file=sys.stderr, flush=True)
@@ -872,17 +876,17 @@ class Session:
         va, size, lma = f
         uart = next((p for p in self.board.peripherals if p.name == self.console_uart and p.type == "uart16550"), None)
         if uart is None:
-            raise SimError(f"console_uart {self.console_uart!r} : UART inconnue du modèle de carte")
+            raise SimError("sim.console_uart_unknown", uart=self.console_uart)
         code = UART_TX_BYPASS_CODE + uart.base.to_bytes(4, "little")
         if va % 4 or (size and size < len(code)):
-            raise SimError(f"{self.uart_tx_bypass} ({va:#x}, {size} o) : trop courte ou non alignée sur 4 pour le patch UART")
+            raise SimError("sim.bypass_too_short", fn=self.uart_tx_bypass, va=va, size=size)
         for i in range(0, len(code), 4):
             m.cmd(f"sysbus WriteDoubleWord {lma + i:#x} {int.from_bytes(code[i:i + 4], 'little'):#x}")
 
     def start(self) -> None:
         self._open()
         if not self._images:
-            raise SimError("aucune image chargée (load_elf / load_image)")
+            raise SimError("sim.no_image")
         if not self._booted:
             self._boot()
         else:
@@ -1154,6 +1158,16 @@ class Session:
                             if m:
                                 self._mhu_q.append(MhuEvent(int(m["t"]) / 1e6 - self._t0, m["kind"], m["link"], m["src"],
                                                             m["dst"], int(m["ch"]), int(m["val"], 16)))
+                        elif "NPU_JOB" in ln:
+                            m = _NPU_JOB.search(ln)
+                            if m and len(self._npu_q) < 100_000:
+                                self._npu_q.append({
+                                    "core": m["core"], "t_start": round(int(m["t0"]) / 1e6 - self._t0, 6),
+                                    "t_end": round(int(m["t1"]) / 1e6 - self._t0, 6), "ok": m["ok"] == "1",
+                                    "ops": int(m["ops"]), "real_ms": float(m["ms"]),
+                                    "cycles_placeholder": int(m["cyc"]),
+                                    # job synchrone : le temps NPU est nul en temps virtuel, t_end - t_start n'est pas la durée sur carte
+                                    "duree_virtuelle_fidele": False})
                         elif "CPU abort" in ln:
                             self._aborts.append(ln.strip())
                         elif "non existing peripheral" in ln:
@@ -1188,6 +1202,13 @@ class Session:
         self._scan_log()
         with self._scan_lock:
             out, self._mhu_q = self._mhu_q, []
+        return out
+
+    def npu_jobs(self) -> list[dict]:
+        """Jobs Ethos-U55 journalisés (NPU_JOB) depuis le dernier appel (file vidée, lecture incrémentale du log)."""
+        self._scan_log()
+        with self._scan_lock:
+            out, self._npu_q = self._npu_q, []
         return out
 
     def unmapped_events(self) -> list[UnmappedAccess]:

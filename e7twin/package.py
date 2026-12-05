@@ -29,6 +29,7 @@ from elftools.common.exceptions import ELFError
 from elftools.elf.elffile import ELFFile
 
 from . import board as board_mod
+from .i18n import CodedError, tr
 from . import toolchain
 
 OK, FAIL, ERR = 0, 1, 2
@@ -37,7 +38,7 @@ OK, FAIL, ERR = 0, 1, 2
 DEVICE_ENTRY = {"disabled": False, "binary": "app-device-config.json", "version": "0.5.00", "signed": True}
 
 
-class PackageError(Exception):
+class PackageError(CodedError, Exception):
     """Erreur d'usage ou d'outil (code 2)."""
 
 
@@ -67,7 +68,7 @@ class Image:
 
 # ---------------------------------------------------------------------------------------------
 def _err(msg: str) -> None:
-    print(f"erreur : {msg}", file=sys.stderr)
+    print(tr("cli.error", msg=msg), file=sys.stderr)
 
 
 def _bin_name(img: Image) -> str:
@@ -82,14 +83,13 @@ def analyze_image(elf_path: Path, core: str | None, b: board_mod.Board | None = 
             elf = ELFFile(f)
             loads = [s for s in elf.iter_segments() if s["p_type"] == "PT_LOAD" and s["p_filesz"] > 0]
             if not loads:
-                raise PackageError(f"{elf_path} : aucun segment PT_LOAD avec des données")
+                raise PackageError("pkg.no_load", elf=elf_path)
             if core is None:
                 hits = sorted({s.core for s in b.atoc_slots if s.kind == "mram"
                                and any(s.base <= seg["p_paddr"] < s.end for seg in loads)
                                and b.core(s.core).executable})
                 if len(hits) != 1:
-                    raise PackageError(f"{elf_path.name} : cœur indéterminable depuis les LMA (slots touchés : {hits}) ; "
-                                       "préciser --core")
+                    raise PackageError("pkg.core_undetermined", name=elf_path.name, hits=hits)
                 core = hits[0]
             try:
                 c = b.core(core)
@@ -97,11 +97,10 @@ def analyze_image(elf_path: Path, core: str | None, b: board_mod.Board | None = 
             except KeyError as e:
                 raise PackageError(str(e.args[0] if e.args else e)) from e
             if not c.executable:
-                raise PackageError(f"le cœur {core} n'est pas exécutable en v1")
+                raise PackageError("pkg.core_not_exec", core=core)
             segs = [s for s in loads if slot.base <= s["p_paddr"] < slot.end]
             if not segs:
-                raise PackageError(f"{elf_path.name} : aucun segment chargé dans le slot MRAM {slot.name} "
-                                   f"[{slot.base:#x}, {slot.end:#x}) du cœur {core}")
+                raise PackageError("pkg.no_slot_segment", name=elf_path.name, slot=slot.name, start=slot.base, end=slot.end, core=core)
             names: list[str] = []
             for seg in segs:
                 for sec in elf.iter_sections():
@@ -111,10 +110,10 @@ def analyze_image(elf_path: Path, core: str | None, b: board_mod.Board | None = 
             start = min(s["p_paddr"] for s in segs)
             end = max(s["p_paddr"] + s["p_filesz"] for s in segs)
             if end > slot.end:
-                raise PackageError(f"image {start:#x}..{end:#x} dépasse le slot {slot.name} (fin {slot.end:#x})")
+                raise PackageError("pkg.exceeds_slot", start=start, end=end, slot=slot.name, slot_end=slot.end)
             return Image(elf_path, core, slot.name, slot.base, start, end, names)
     except ELFError as e:
-        raise PackageError(f"{elf_path} n'est pas un ELF valide : {e}") from e
+        raise PackageError("pkg.invalid_elf", elf=elf_path, error=e) from e
     except OSError as e:
         raise PackageError(str(e)) from e
 
@@ -122,7 +121,7 @@ def analyze_image(elf_path: Path, core: str | None, b: board_mod.Board | None = 
 def _objcopy(img: Image, dest: Path) -> None:
     tool = toolchain.find("arm-none-eabi-objcopy")
     if tool is None:
-        raise PackageError("arm-none-eabi-objcopy introuvable : " + toolchain.INSTALL_HINT)
+        raise PackageError("pkg.objcopy_missing", hint=toolchain.INSTALL_HINT)
     cmd = [str(tool), "-O", "binary"]
     for n in img.sections:
         cmd += ["-j", n]
@@ -130,11 +129,11 @@ def _objcopy(img: Image, dest: Path) -> None:
     cp = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
                         stdin=subprocess.DEVNULL)
     if cp.returncode != 0:
-        raise PackageError(f"objcopy a échoué : {(cp.stderr or cp.stdout).strip()[:300]}")
+        raise PackageError("pkg.objcopy_failed", error=(cp.stderr or cp.stdout).strip()[:300])
     # Garde-fou : le .bin doit couvrir exactement [start, end) (objcopy remplit les trous de zéros).
     got = dest.stat().st_size
     if got != img.size:
-        raise PackageError(f"{dest.name} : {got} o au lieu de {img.size} o attendus (sections {img.sections})")
+        raise PackageError("pkg.size_mismatch", name=dest.name, got=got, expected=img.size, sections=img.sections)
     img.bin_path = dest
 
 
@@ -199,37 +198,36 @@ def main(elf: str, core: str | None = None, out_dir: str = "build/package",
             images.append(analyze_image(Path(extra), None, b))
         cores = [i.core for i in images]
         if len(set(cores)) != len(cores):
-            raise PackageError(f"deux images pour le même cœur : {cores}")
+            raise PackageError("pkg.duplicate_core", cores=cores)
         out.mkdir(parents=True, exist_ok=True)
         for img in images:
             dest = out / _bin_name(img)
             _objcopy(img, dest)
             created.append(dest)
-            print(f"{img.elf.name} -> {dest}  ({img.size} o, {img.cpu_id} @ {img.mram_address:#010x}, "
-                  f"slot {img.slot_name}, sections {', '.join(img.sections)})")
+            print(tr("pkg.created", elf=img.elf.name, dest=dest, size=img.size, cpu=img.cpu_id,
+                     addr=f"{img.mram_address:#010x}", slot=img.slot_name, sections=", ".join(img.sections)))
         json_path = out / atoc_filename(images)
         json_path.write_text(json.dumps(atoc_dict(images), indent=4) + "\n", encoding="utf-8")
         created.append(json_path)
-        print(f"ATOC : {json_path}")
+        print(tr("pkg.atoc", path=json_path))
 
         worst = OK
         for img in images:
-            print(f"--- check {img.cpu_id} ---")
+            print(tr("pkg.check_header", cpu=img.cpu_id))
             rc = check_mod.main(img.elf, img.core, atoc=json_path, out_dir=out / "reports" / img.core)
             worst = max(worst, rc)
         if worst != OK:
             for p in created:
                 p.unlink(missing_ok=True)
-            _err(("check a rendu FAIL" if worst == FAIL else "check a échoué (erreur)")
-                 + " : paquet refusé, fichiers générés supprimés.")
+            _err(tr("pkg.refused_fail" if worst == FAIL else "pkg.refused_error"))
             return worst
     except PackageError as e:
         for p in created:
             p.unlink(missing_ok=True)
-        _err(str(e))
+        _err(e.localized())
         return ERR
 
     print()
     print("\n".join(setools_commands(json_path, [i.bin_path for i in images if i.bin_path])))
-    print("\n(e7twin n'a rien flashé : lancez ces commandes vous-même.)")
+    print("\n" + tr("pkg.no_flash"))
     return OK

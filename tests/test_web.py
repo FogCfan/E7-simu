@@ -255,3 +255,35 @@ def test_import_guided_flow_wired():
     for k in ("st1_title", "st2_title", "st3_go", "link_btn", "link_help", "linked_unlink", "preset_project", "preset_auto", "preset_none",
               "orig_user", "orig_project", "orig_auto", "opts_save_proj", "link_422", "up_422", "cam_img_422"):
         assert js.count(k + ":") == 3, k      # FR/EN/zh
+
+
+def test_recap_view_wired(client):
+    html = client.get("/").text
+    js = client.get("/app.js").text
+    for i in ("btn-recap", "view-recap", "recap-rows", "rp-play", "rp-speed", "rp-bar", "rp-t", "rc-load", "rc-mem", "rp-uart", "rp-frame", "recap-bilan", "toast"):
+        assert f'id="{i}"' in html, i
+    for route in ('"/api/recap"', '"/api/recaps"', '"/api/recaps/"', "/frames/"):
+        assert route in js, route
+    assert 's !== "paused"' in js and "e.status === 409" in js
+    assert "/api/sim/" not in js[js.index("function openRecap"):]      # relecture : jamais la simulation en cours
+    for k in ("recap_btn", "recap_ok", "recap_open", "recap_409", "recap_k_bloquant", "recap_k_ameliorable", "recap_k_non_utilise",
+              "recap_limits", "recap_npu_off", "tab_recap"):
+        assert js.count(k + ":") == 3, k
+    assert "fidelite" in js and "constats" in js and "non_utilise" in js
+
+
+def test_recap_units_and_npu_summary(client):
+    js = client.get("/app.js").text
+    assert "c.unite" in js and "jobs_per_virtual_s" in js and "worker_real_ms_mean" in js and "rp-npubar" in js
+    assert "busy_s" not in js and "busy_pct" not in js
+    for k in ("recap_npu_nodur", "recap_npu_count", "recap_npu_worker"):
+        assert js.count(k + ":") == 3, k
+
+
+def test_guide_view_wired():
+    js = (WEB_DIR / "app.js").read_text(encoding="utf-8")
+    html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
+    for needle in ('id="tab-guide"', 'id="view-guide"', 'id="guide-sel"', 'id="guide-toc"', 'id="welcome"'):
+        assert needle in html, needle
+    for needle in ("/api/guide", "mdRender", "escH", "data-copy", "e7twin-welcome", "data-gotab"):
+        assert needle in js, needle

@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import board as board_mod
+from .i18n import CodedValueError
 from .metrics import Sample, make_core_metrics
 
 PROFILE_TOP = 20
@@ -88,6 +89,7 @@ class SimSource:
         self._session: Any = None
         self._state = "stopped"
         self._message: str | None = None
+        self._message_params: dict = {}
         self._images: dict[str, str] = {}
         self._static: dict[str, dict[str, int]] = {}   # core -> {région: octets de données}
         self._stack_region: dict[str, str] = {}
@@ -145,6 +147,7 @@ class SimSource:
         self._polls = 0
         self._uart_q: list[dict] = []
         self._ev_q: list[dict] = []
+        self._npu_q: list[dict] = []
 
     def _empty_sample(self, t: float = 0.0, cores: dict | None = None, events: list | None = None) -> Sample:
         cores = cores if cores is not None else {c.id: make_core_metrics(0, c.freq_hz, 1.0) for c in self._exec}
@@ -161,6 +164,11 @@ class SimSource:
             reg = self._stack_region.get(core)
             if wm is not None and reg:
                 wm_by_region[reg] = wm_by_region.get(reg, 0) + wm
+        size_by_region: dict[str, int] = {}
+        for core, reg in self._stack_region.items():
+            b = getattr(self._session, "_painted", {}).get(core) if self._session is not None else None
+            if b:
+                size_by_region[reg] = size_by_region.get(reg, 0) + (b[1] - b[0])
         out: dict[str, dict[str, Any]] = {}
         for r in self.board.memories:
             name = r.alias_of or r.name
@@ -169,6 +177,9 @@ class SimSource:
             out[r.name] = {"static_bytes": st,
                            "watermark_bytes": None if wm is None else min(r.size, st + wm),
                            "size": r.size}
+            ss = size_by_region.get(r.name, size_by_region.get(name))
+            if ss:
+                out[r.name]["stack_size_bytes"] = ss
         return out
 
     def _compute_static(self, core: str, path: str) -> None:
@@ -186,7 +197,7 @@ class SimSource:
     def load(self, core: str, path: str, options: dict[str, Any] | None = None) -> None:
         c = self.board.core(core)  # KeyError
         if not c.executable:
-            raise ValueError(f"le cœur {core} n'est pas exécutable")
+            raise CodedValueError("core.not_executable", core=core)
         p = Path(path)
         if not p.is_file():
             raise ValueError(f"image introuvable : {path}")
@@ -270,19 +281,23 @@ class SimSource:
     def status(self) -> dict:
         with self._slock:
             t = self._latest.t_virtual_s
-        cores = {}
+        cores, cores_code = {}, {}
         for c in self.board.cores:
             if not c.executable:
                 cores[c.id] = "non exécuté"
+                cores_code[c.id] = "state.not_run"
             elif c.id not in self._images:
                 cores[c.id] = "sans image"
+                cores_code[c.id] = "state.no_image"
             else:
                 cores[c.id] = "actif" if self._state == "running" else self._state
-        st = {"state": self._state, "fake": False, "cores": cores, "images": dict(self._images),
-              "t_virtual_s": t, "poll_hz": round(self._poll_hz, 2),
+        st = {"state": self._state, "fake": False, "cores": cores, "cores_code": cores_code,
+              "images": dict(self._images), "t_virtual_s": t, "poll_hz": round(self._poll_hz, 2),
               "instructions": dict(self._instr_total), "accelerated": self._accelerated}
         if self._message:
             st["message"] = self._message
+            st["code"] = "sim.thread_error"
+            st["params"] = dict(self._message_params)
         return st
 
     def _enable_profile(self, core: str) -> str | None:
@@ -341,11 +356,12 @@ class SimSource:
         donc une activation tardive ne voit pas le boot."""
         c = self.board.core(core)
         if not c.executable:
-            raise ValueError(f"le cœur {core} n'est pas exécutable")
+            raise CodedValueError("core.not_executable", core=core)
         out = {"fake": False, "core": core, "available": False, "functions": [], "trace_url": None}
         with self._lock:
             if core not in self._images or self._session is None:
                 out["message"] = f"aucune image chargée sur {core}"
+                out.update(code="profile.no_image", params={"core": core})
                 return out
             err = self._enable_profile(core)
             if err:
@@ -356,12 +372,15 @@ class SimSource:
                 text = path.read_text(encoding="utf-8", errors="replace") if path else ""
             except Exception as e:
                 out["message"] = f"lecture du profil impossible : {e}"
+                out.update(code="profile.read_failed", params={"error": str(e)})
                 return out
         fns = parse_collapsed(text)
         out["functions"] = fns
         out["available"] = bool(fns)
         if not fns:
             out["message"] = "profiler actif, aucune donnée collectée (simulation pas démarrée ?)"
+            out["code"] = "profile.no_data"
+            out["params"] = {}
         return out
 
     # ------------------------------------------------------------ MetricsSource : lecture
@@ -372,6 +391,12 @@ class SimSource:
     def uart_lines(self) -> list[dict]:
         with self._slock:
             out, self._uart_q = self._uart_q, []
+        return out
+
+    def npu_jobs(self) -> list[dict]:
+        """Jobs Ethos-U55 depuis le dernier appel (drain) ; voir `Session.npu_jobs` pour le format."""
+        with self._slock:
+            out, self._npu_q = self._npu_q, []
         return out
 
     def events(self) -> list[dict]:
@@ -398,6 +423,7 @@ class SimSource:
                     except Exception as e:  # Renode mort, telnet coupé…
                         self._state = "error"
                         self._message = f"{type(e).__name__}: {e}"
+                        self._message_params = {"type": type(e).__name__, "msg": str(e)}
             elapsed = time.monotonic() - t0
             self._poll_hz = 1.0 / max(elapsed, self.period)
             self._stop.wait(max(0.0, self.period - elapsed))
@@ -435,14 +461,18 @@ class SimSource:
         events: list[dict] = []
         for m in s.mhu_events():
             events.append({"t": round(m.t_virtual_s, 4), "kind": "mhu", "core": m.src,
-                           "detail": f"{m.kind} {m.link} ch{m.channel} {m.src} -> {m.dst} val={m.value:#x}"})
+                           "detail": f"{m.kind} {m.link} ch{m.channel} {m.src} -> {m.dst} val={m.value:#x}",
+                           "code": "event.mhu",
+                           "params": {"kind": m.kind, "link": m.link, "channel": m.channel, "src": m.src,
+                                      "dst": m.dst, "value": f"{m.value:#x}"}})
         slow = self._polls % self.slow_every == 1 or self.slow_every == 1
         if slow:
             for f in s.faults():
                 key = str(f)
                 if key not in self._seen_faults:
                     self._seen_faults.add(key)
-                    events.append({"t": round(vt, 4), "kind": "fault", "core": f.core, "detail": key})
+                    events.append({"t": round(vt, 4), "kind": "fault", "core": f.core, "detail": key,
+                                   "code": "event.fault", "params": {"detail": key}})
             for c in active:
                 self._stack_wm[c.id] = s.stack_watermark(c.id)
         lines = s.uart_lines()
@@ -451,4 +481,8 @@ class SimSource:
         uart = [{"core": ln.core, "uart": ln.uart, "t": round(ln.t_virtual_s, 4), "text": ln.text}
                 for ln in lines[self._uart_idx:]]
         self._uart_idx = len(lines)
+        npu = s.npu_jobs() if hasattr(s, "npu_jobs") else []
+        if npu:
+            with self._slock:
+                self._npu_q = (self._npu_q + npu)[-QUEUE_MAX:]
         self._publish(Sample(round(vt, 4), cores, self._memory(), events), uart, events)

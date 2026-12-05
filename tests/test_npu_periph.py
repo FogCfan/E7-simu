@@ -224,3 +224,15 @@ def test_npu_dump_env_writes_first_and_last_job(tmp_path, monkeypatch):
     x = d["x"][0].tobytes()
     assert first["rw1"][m["in_off"]:m["in_off"] + len(x)].tobytes() == x
     assert first["cms"].size == last["cms"].size > 0
+
+
+def test_npu_job_log_line_is_parsed_into_job_dict():
+    from e7twin import sim
+    m = sim._NPU_JOB.search("12:00 [INFO] ethos: NPU_JOB core=m55_hp t_start_us=1500000 t_end_us=1500000 ok=1 ops=204 real_ms=80.5 cycles=408000")
+    assert m and m["core"] == "m55_hp" and int(m["ops"]) == 204 and float(m["ms"]) == 80.5
+
+
+def test_worker_reports_ops_and_real_ms(worker):
+    d, m = _case("conv1x1")
+    res, _ = _job(worker, d, m, 0)
+    assert res.ops >= 1 and res.real_ms > 0

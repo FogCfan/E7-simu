@@ -20,6 +20,7 @@ exécuté ; un PASS garantit le placement et le démarrage, pas le comportement 
 from __future__ import annotations
 
 import json
+import re
 import struct
 import sys
 from dataclasses import dataclass, field
@@ -32,6 +33,7 @@ from elftools.elf.elffile import ELFFile
 from elftools.elf.sections import ARMAttributesSection, SymbolTableSection
 
 from . import board as board_mod
+from .i18n import LANGS, get_lang, t, tr
 
 __all__ = ["RegionUsage", "Report", "RuleResult", "main", "run"]
 
@@ -63,16 +65,83 @@ class RuleResult:
     message: str
     measured: int | float | str | None = None
     limit: int | float | str | None = None
+    # i18n : `code` = code de titre de la règle (`check.title.<id>`) ; `params` = verdict/mesure/limite. Le texte
+    # détaillé `message` reste en français (compatibilité du rapport JSON / HTML) ; l'interface traduit titre + synthèse.
+    code: str = ""
+    params: dict = field(default_factory=dict)
+    # détail traduisible : `detail_code` = `check.detail.<règle>.<variante>`, `detail_params` = valeurs brutes ;
+    # `items` (liste de {code, params}) = éléments rendus par `render_detail`.
+    detail_code: str = ""
+    detail_params: dict = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if not self.code:
+            self.code = f"check.title.{self.id}"
+        if not self.params:
+            self.params = {"verdict": self.verdict, "measured": self.measured, "limit": self.limit}
 
     def to_dict(self) -> dict:
         return {
+            "code": self.code,
+            "params": self.params,
             "id": self.id,
             "title": self.title,
             "verdict": self.verdict,
             "message": self.message,
             "measured": self.measured,
             "limit": self.limit,
+            "detail_code": self.detail_code,
+            "detail_params": self.detail_params,
+            "detail_texts": {lg: render_detail(self.detail_code, self.detail_params, lg) for lg in LANGS}
+            if self.detail_code else {},
+            "measured_texts": _texts(self.measured),
+            "limit_texts": _texts(self.limit),
         }
+
+
+class _Msg(str):
+    """Texte français + (code, params) de son équivalent traduisible (éléments de liste des détails)."""
+
+    code: str
+    params: dict
+
+    def __new__(cls, text: str, code: str, **params: Any) -> "_Msg":
+        o = super().__new__(cls, text)
+        o.code, o.params = _D + code, params
+        return o
+
+
+_D = "check.detail."
+
+
+def _texts(v: Any) -> dict[str, str]:
+    """`{fr, en, zh}` d'une mesure / limite textuelle (vide pour un nombre ou None) : un `_Msg` est traduit,
+    un texte neutre (sans mot français) est repris tel quel."""
+    if v is None or isinstance(v, (int, float)):
+        return {}
+    if isinstance(v, _Msg):
+        return {lg: t(v.code, lg, **v.params) for lg in LANGS}
+    return {lg: str(v) for lg in LANGS}
+
+
+def _items(msgs: list) -> list[dict]:
+    return [{"code": m.code, "params": m.params} for m in msgs]
+
+
+def render_detail(code: str, params: dict, lang: str) -> str:
+    """Texte du détail dans `lang` ; `params["items"]` (liste de {code, params}) est rendu puis joint par « ; »."""
+    if not code:
+        return ""
+    p = dict(params)
+    if isinstance(p.get("items"), list):
+        p["items"] = "; ".join(t(i["code"], lang, **i["params"]) for i in p["items"])
+    return t(code, lang, **p)
+
+
+def _res(rid: str, title: str, verdict: str, message: str, measured: Any, limit: Any, code: str,
+         **params: Any) -> "RuleResult":
+    return RuleResult(rid, title, verdict, message, measured, limit, detail_code=_D + rid + "." + code,
+                      detail_params=params)
 
 
 @dataclass
@@ -228,51 +297,60 @@ def _reserves(elf: ELFFile, syms: dict[str, int]) -> list[tuple[int, int]]:
 def _rule_arch(elf: ELFFile, core: board_mod.Core) -> RuleResult:
     title = "Architecture (attributs ARM)"
     if elf["e_machine"] != EM_ARM:
-        return RuleResult("arch", title, FAIL, f"l'ELF n'est pas ARM (e_machine={elf['e_machine']}).",
-                          str(elf["e_machine"]), EM_ARM)
+        return _res("arch", title, FAIL, f"l'ELF n'est pas ARM (e_machine={elf['e_machine']}).",
+                    str(elf["e_machine"]), EM_ARM, "not_arm", machine=str(elf["e_machine"]))
     attrs = _arm_attributes(elf)
     if attrs is None or "TAG_CPU_ARCH" not in attrs:
-        return RuleResult("arch", title, WARN,
-                          "section .ARM.attributes absente ou sans Tag_CPU_arch (ELF strippé ?) : "
-                          "architecture non vérifiable.", None, None)
+        return _res("arch", title, WARN,
+                    "section .ARM.attributes absente ou sans Tag_CPU_arch (ELF strippé ?) : "
+                    "architecture non vérifiable.", None, None, "no_attrs")
     want = _EXPECTED_ARCH.get(core.type)
     if want is None:
-        return RuleResult("arch", title, WARN, f"type de cœur {core.type!r} sans architecture attendue "
-                          "connue du checker.", attrs["TAG_CPU_ARCH"], None)
+        return _res("arch", title, WARN, f"type de cœur {core.type!r} sans architecture attendue "
+                    "connue du checker.", attrs["TAG_CPU_ARCH"], None, "unknown_core", type=core.type)
     want_val, want_name = want
     arch = attrs["TAG_CPU_ARCH"]
     arch_name = _ARCH_NAMES.get(arch, f"arch #{arch}")
     mve = attrs.get("TAG_MVE_ARCH", 0)
     fp = attrs.get("TAG_FP_ARCH", 0)
-    measured = f"{arch_name} (cpu {attrs.get('TAG_CPU_NAME', '?')}), MVE={_MVE_NAMES.get(mve, mve)}, FP_arch={fp}"
+    measured = _Msg(f"{arch_name} (cpu {attrs.get('TAG_CPU_NAME', '?')}), MVE={_MVE_NAMES.get(mve, mve)}, FP_arch={fp}",
+                    f"arch.measured_mve{mve if mve in _MVE_NAMES else 'x'}", arch=arch_name,
+                    cpu=attrs.get('TAG_CPU_NAME', '?'), mve=mve, fp=fp)
 
     problems = []
     if arch != want_val:
-        problems.append(f"architecture {arch_name} au lieu de {want_name}")
+        problems.append(_Msg(f"architecture {arch_name} au lieu de {want_name}", "arch.item.arch",
+                             arch=arch_name, want=want_name))
     if mve and not core.mve:
-        problems.append("code MVE (Helium) sur un cœur sans MVE")
+        problems.append(_Msg("code MVE (Helium) sur un cœur sans MVE", "arch.item.mve"))
     if fp and core.fpu is None:
-        problems.append("code à FPU matérielle sur un cœur sans FPU")
+        problems.append(_Msg("code à FPU matérielle sur un cœur sans FPU", "arch.item.fpu"))
+    lim = _Msg(f"{want_name}, MVE={'oui' if core.mve else 'non'}, FPU={core.fpu}",
+               "arch.limit_mve" if core.mve else "arch.limit_nomve", want=want_name, fpu=str(core.fpu))
     if problems:
-        return RuleResult("arch", title, FAIL,
-                          f"ELF incompatible avec {core.id} ({core.type}) : " + " ; ".join(problems) + ".",
-                          measured, f"{want_name}, MVE={'oui' if core.mve else 'non'}, FPU={core.fpu}")
-    return RuleResult("arch", title, PASS,
-                      f"ELF compilé pour {arch_name}, compatible avec {core.id} ({core.type}).",
-                      measured, f"{want_name}, MVE={'oui' if core.mve else 'non'}, FPU={core.fpu}")
+        return _res("arch", title, FAIL,
+                    f"ELF incompatible avec {core.id} ({core.type}) : " + " ; ".join(problems) + ".",
+                    measured, lim, "fail", core=core.id, type=core.type, items=_items(problems))
+    return _res("arch", title, PASS,
+                f"ELF compilé pour {arch_name}, compatible avec {core.id} ({core.type}).",
+                measured, lim, "pass", arch=arch_name, core=core.id, type=core.type)
 
 
 # ----------------------------------------------------------------------------- règle 2
 
 
-def _check_range(b: board_mod.Board, core_id: str, addr: int, size: int, what: str) -> tuple[str | None, board_mod.Region | None]:
+def _check_range(b: board_mod.Board, core_id: str, addr: int, size: int, what: str,
+                 index: int = 0, kind: str = "") -> tuple[str | None, board_mod.Region | None]:
     """Renvoie (erreur | None, région) pour l'intervalle [addr, addr+size) vu de ``core_id``."""
     reg = b.region_at(addr, core_id)
     if reg is None:
-        return f"{what} {_hex(addr)}+{size:#x} : adresse non mappée pour {core_id}", None
+        return _Msg(f"{what} {_hex(addr)}+{size:#x} : adresse non mappée pour {core_id}", "placement.item.unmapped",
+                    index=index, what=kind, addr=_hex(addr), size=f"{size:#x}", core=core_id), None
     if addr + size > reg.end:
-        return (f"{what} {_hex(addr)}+{size:#x} déborde de la région {reg.name} "
-                f"(fin {_hex(reg.end)}, dépassement de {addr + size - reg.end} octets)"), reg
+        return _Msg(f"{what} {_hex(addr)}+{size:#x} déborde de la région {reg.name} "
+                    f"(fin {_hex(reg.end)}, dépassement de {addr + size - reg.end} octets)",
+                    "placement.item.overflow", index=index, what=kind, addr=_hex(addr), size=f"{size:#x}",
+                    region=reg.name, end=_hex(reg.end), over=addr + size - reg.end), reg
     return None, reg
 
 
@@ -289,34 +367,38 @@ def _slot_for(b: board_mod.Board, core_id: str, reg: board_mod.Region) -> board_
 def _rule_placement(b: board_mod.Board, core_id: str, segs: list[_Seg]) -> RuleResult:
     title = "Placement des segments"
     if not segs:
-        return RuleResult("placement", title, FAIL, "aucun segment PT_LOAD dans l'ELF.", 0, ">= 1")
+        return _res("placement", title, FAIL, "aucun segment PT_LOAD dans l'ELF.", 0, ">= 1", "no_segment")
     errors: list[str] = []
     for s in segs:
         ranges = [("VMA", s.vaddr, s.memsz)]
         if s.filesz:
             ranges.append(("LMA", s.paddr, s.filesz))
         for what, addr, size in ranges:
-            err, reg = _check_range(b, core_id, addr, size, f"segment #{s.index} {what}")
+            err, reg = _check_range(b, core_id, addr, size, f"segment #{s.index} {what}", s.index, what)
             if err:
                 errors.append(err)
                 continue
             slot = _slot_for(b, core_id, reg) if reg else None
             if reg is not None and reg.kind in ("mram", "xip"):
                 if slot is None:
-                    errors.append(f"segment #{s.index} {what} {_hex(addr)} en {reg.name} : "
-                                  f"{core_id} n'a pas de slot ATOC pour cette mémoire")
+                    errors.append(_Msg(f"segment #{s.index} {what} {_hex(addr)} en {reg.name} : "
+                                       f"{core_id} n'a pas de slot ATOC pour cette mémoire", "placement.item.no_slot",
+                                       index=s.index, what=what, addr=_hex(addr), region=reg.name, core=core_id))
                 elif not (slot.base <= addr and addr + size <= slot.end):
-                    errors.append(
+                    errors.append(_Msg(
                         f"segment #{s.index} {what} {_hex(addr)}+{size:#x} hors du slot ATOC "
-                        f"{slot.name} de {core_id} [{_hex(slot.base)}, {_hex(slot.end)})")
-    measured = f"{len(segs)} segment(s) PT_LOAD"
+                        f"{slot.name} de {core_id} [{_hex(slot.base)}, {_hex(slot.end)})", "placement.item.outside_slot",
+                        index=s.index, what=what, addr=_hex(addr), size=f"{size:#x}", slot=slot.name, core=core_id,
+                        base=_hex(slot.base), end=_hex(slot.end)))
+    measured = _Msg(f"{len(segs)} segment(s) PT_LOAD", "placement.measured", n=len(segs))
+    vis = _Msg(f"régions visibles de {core_id}", "placement.limit", core=core_id)
     if errors:
-        return RuleResult("placement", title, FAIL, "; ".join(errors) + ".", measured,
-                          f"régions visibles de {core_id}")
-    return RuleResult("placement", title, PASS,
-                      f"les {len(segs)} segment(s) PT_LOAD (VMA et LMA) tombent dans des régions visibles de "
-                      f"{core_id} ; l'image en MRAM/XIP reste dans le slot ATOC du cœur.",
-                      measured, f"régions visibles de {core_id}")
+        return _res("placement", title, FAIL, "; ".join(errors) + ".", measured,
+                    vis, "fail", items=_items(errors))
+    return _res("placement", title, PASS,
+                f"les {len(segs)} segment(s) PT_LOAD (VMA et LMA) tombent dans des régions visibles de "
+                f"{core_id} ; l'image en MRAM/XIP reste dans le slot ATOC du cœur.",
+                measured, vis, "pass", n=len(segs), core=core_id)
 
 
 # ----------------------------------------------------------------------------- règle 3
@@ -419,7 +501,7 @@ def _rule_usage(usage: dict[str, RegionUsage]) -> RuleResult:
     title = "Occupation mémoire"
     used = {k: u for k, u in usage.items() if u.used_bytes}
     if not used:
-        return RuleResult("usage", title, FAIL, "aucune région occupée (image vide ?).", 0, None)
+        return _res("usage", title, FAIL, "aucune région occupée (image vide ?).", 0, None, "empty")
 
     def level(u: RegionUsage) -> float:  # pourcentage jugé : total s'il dépasse la capacité, sinon données
         return u.pct if u.pct > 100.0 else u.data_pct
@@ -429,17 +511,23 @@ def _rule_usage(usage: dict[str, RegionUsage]) -> RuleResult:
 
     def fmt(k: str, u: RegionUsage) -> str:
         s = f"{k} données {u.data_pct:.1f} % ({u.data_bytes}/{u.size_bytes} o)"
-        return s + (f" + réserve pile/tas {u.reserved_bytes} o (total {u.pct:.1f} %)" if u.reserved_bytes else "")
+        p = dict(name=k, data_pct=f"{u.data_pct:.1f}", data_bytes=u.data_bytes, size=u.size_bytes)
+        if u.reserved_bytes:
+            return _Msg(s + f" + réserve pile/tas {u.reserved_bytes} o (total {u.pct:.1f} %)", "usage.item_res",
+                        reserved=u.reserved_bytes, pct=f"{u.pct:.1f}", **p)
+        return _Msg(s, "usage.item", **p)
 
-    detail = " ; ".join(fmt(k, u) for k, u in used.items())
+    fmts = [fmt(k, u) for k, u in used.items()]
+    detail = " ; ".join(fmts)
     if lv > 100.0:
-        verdict, why = FAIL, f"{worst_name} dépasse sa capacité (> 100 %)"
+        verdict, why, vc = FAIL, f"{worst_name} dépasse sa capacité (> 100 %)", "fail"
     elif lv > USAGE_WARN_PCT:
-        verdict, why = WARN, f"{worst_name} : données au-delà de {USAGE_WARN_PCT:g} %"
+        verdict, why, vc = WARN, f"{worst_name} : données au-delà de {USAGE_WARN_PCT:g} %", "warn"
     else:
-        verdict, why = PASS, f"occupation maximale des données {lv:.1f} % ({worst_name})"
-    return RuleResult("usage", title, verdict, f"{why}. Détail : {detail}.",
-                      f"{lv:.1f} % ({worst_name})", f"WARN > {USAGE_WARN_PCT:g} %, FAIL > 100 %")
+        verdict, why, vc = PASS, f"occupation maximale des données {lv:.1f} % ({worst_name})", "pass"
+    return _res("usage", title, verdict, f"{why}. Détail : {detail}.",
+                f"{lv:.1f} % ({worst_name})", f"WARN > {USAGE_WARN_PCT:g} %, FAIL > 100 %", vc,
+                name=worst_name, pct=f"{lv:.1f}", warn=f"{USAGE_WARN_PCT:g}", items=_items(fmts))
 
 
 # ----------------------------------------------------------------------------- règle 5
@@ -475,10 +563,10 @@ def _rule_boot(b: board_mod.Board, core_id: str, segs: list[_Seg], syms: dict[st
     title = "Démarrage (table des vecteurs)"
     loaded = [s for s in segs if s.filesz]
     if not loaded:
-        return RuleResult("boot", title, FAIL, "aucune donnée chargée : pas de table des vecteurs.", None, None)
+        return _res("boot", title, FAIL, "aucune donnée chargée : pas de table des vecteurs.", None, None, "no_data")
     start, _ = _image_extent(b, core_id, segs)
-    fails: list[str] = []
-    warns: list[str] = []
+    fails: list[_Msg] = []
+    warns: list[_Msg] = []
 
     # Position de la table des vecteurs : symbole connu sinon début de l'image.
     vec_lma = start
@@ -487,51 +575,64 @@ def _rule_boot(b: board_mod.Board, core_id: str, segs: list[_Seg], syms: dict[st
         vma = syms[sym_name]
         seg = next((s for s in loaded if s.vaddr <= vma < s.vaddr + s.filesz), None)
         if seg is None:
-            warns.append(f"symbole {sym_name} ({_hex(vma)}) hors des données chargées")
+            warns.append(_Msg(f"symbole {sym_name} ({_hex(vma)}) hors des données chargées", "boot.item.sym_outside",
+                              sym=sym_name, addr=_hex(vma)))
         else:
             vec_lma = vma - seg.vaddr + seg.paddr
             if vec_lma != start:
-                fails.append(f"la table des vecteurs ({sym_name} @ {_hex(vec_lma)}) n'est pas au début "
-                             f"de l'image ({_hex(start)})")
+                fails.append(_Msg(f"la table des vecteurs ({sym_name} @ {_hex(vec_lma)}) n'est pas au début "
+                                  f"de l'image ({_hex(start)})", "boot.item.vec_not_start",
+                                  sym=sym_name, addr=_hex(vec_lma), start=_hex(start)))
     if vec_lma % 128:
-        warns.append(f"table des vecteurs non alignée sur 128 octets ({_hex(vec_lma)}, VTOR)")
+        warns.append(_Msg(f"table des vecteurs non alignée sur 128 octets ({_hex(vec_lma)}, VTOR)",
+                          "boot.item.vec_align", addr=_hex(vec_lma)))
 
     raw = _read_at_lma(segs, vec_lma, 8)
     if raw is None:
-        return RuleResult("boot", title, FAIL, f"impossible de lire 8 octets à {_hex(vec_lma)}.", None, None)
+        return _res("boot", title, FAIL, f"impossible de lire 8 octets à {_hex(vec_lma)}.", None, None,
+                    "unreadable", addr=_hex(vec_lma))
     sp, reset = struct.unpack("<II", raw)
 
     # SP initial : pile pleine-descendante, donc SP == fin de région est valide (sp - 1 dans la région).
     ram = next((r for r in b.regions_for(core_id) if r.kind in _RAM_KINDS and r.base < sp <= r.end), None)
     if ram is None:
-        fails.append(f"SP initial {_hex(sp)} hors de toute RAM visible de {core_id}")
+        fails.append(_Msg(f"SP initial {_hex(sp)} hors de toute RAM visible de {core_id}", "boot.item.sp_outside",
+                          sp=_hex(sp), core=core_id))
     elif sp % 8:
-        warns.append(f"SP initial {_hex(sp)} non aligné sur 8 octets (AAPCS)")
+        warns.append(_Msg(f"SP initial {_hex(sp)} non aligné sur 8 octets (AAPCS)", "boot.item.sp_align", sp=_hex(sp)))
 
     # Reset : Thumb obligatoire, cible dans un segment exécutable, cohérent avec le symbole Reset_Handler.
     if not reset & 1:
-        fails.append(f"vecteur de reset {_hex(reset)} sans bit Thumb (bit 0 = 0) : fault au démarrage")
+        fails.append(_Msg(f"vecteur de reset {_hex(reset)} sans bit Thumb (bit 0 = 0) : fault au démarrage",
+                          "boot.item.reset_no_thumb", reset=_hex(reset)))
     target = reset & ~1
     if not any(s.executable and s.vaddr <= target < s.vaddr + s.memsz for s in segs):
-        fails.append(f"vecteur de reset {_hex(reset)} hors de tout segment exécutable")
+        fails.append(_Msg(f"vecteur de reset {_hex(reset)} hors de tout segment exécutable", "boot.item.reset_outside",
+                          reset=_hex(reset)))
     if "Reset_Handler" not in syms:
-        warns.append("symbole Reset_Handler absent (ELF strippé ?)")
+        warns.append(_Msg("symbole Reset_Handler absent (ELF strippé ?)", "boot.item.no_reset_handler"))
     else:
         rh = syms["Reset_Handler"]
         if not rh & 1:
-            fails.append(f"Reset_Handler {_hex(rh)} n'est pas une fonction Thumb (bit 0 = 0)")
+            fails.append(_Msg(f"Reset_Handler {_hex(rh)} n'est pas une fonction Thumb (bit 0 = 0)",
+                              "boot.item.rh_not_thumb", addr=_hex(rh)))
         elif rh != reset:
-            warns.append(f"vecteur de reset {_hex(reset)} ≠ Reset_Handler {_hex(rh)}")
+            warns.append(_Msg(f"vecteur de reset {_hex(reset)} ≠ Reset_Handler {_hex(rh)}", "boot.item.reset_mismatch",
+                              reset=_hex(reset), rh=_hex(rh)))
 
-    measured = f"SP={_hex(sp)}, Reset={_hex(reset)}, vecteurs@{_hex(vec_lma)}"
-    limit = f"vecteurs @ début de l'image ({_hex(start)}), SP en RAM de {core_id}, Reset Thumb"
+    measured = _Msg(f"SP={_hex(sp)}, Reset={_hex(reset)}, vecteurs@{_hex(vec_lma)}", "boot.measured",
+                    sp=_hex(sp), reset=_hex(reset), vec=_hex(vec_lma))
+    limit = _Msg(f"vecteurs @ début de l'image ({_hex(start)}), SP en RAM de {core_id}, Reset Thumb",
+                 "boot.limit", start=_hex(start), core=core_id)
     if fails:
-        return RuleResult("boot", title, FAIL, "; ".join(fails + warns) + ".", measured, limit)
+        return _res("boot", title, FAIL, "; ".join(fails + warns) + ".", measured, limit, "fail",
+                    items=_items(fails + warns))
     if warns:
-        return RuleResult("boot", title, WARN, "; ".join(warns) + ".", measured, limit)
-    return RuleResult("boot", title, PASS,
-                      f"table des vecteurs au début de l'image, SP initial {_hex(sp)} dans {ram.name}, "
-                      f"reset {_hex(reset)} en Thumb.", measured, limit)
+        return _res("boot", title, WARN, "; ".join(warns) + ".", measured, limit, "warn", items=_items(warns))
+    return _res("boot", title, PASS,
+                f"table des vecteurs au début de l'image, SP initial {_hex(sp)} dans {ram.name}, "
+                f"reset {_hex(reset)} en Thumb.", measured, limit, "pass", sp=_hex(sp), region=ram.name,
+                reset=_hex(reset))
 
 
 # ----------------------------------------------------------------------------- règle 4
@@ -581,6 +682,55 @@ def _crt0_targets(elf: ELFFile, syms: dict[str, int], funcs: dict[int, list[str]
     return sorted(out)
 
 
+_STACK_SKIPS = (
+    ("aucun fichier .su trouvé", "skip.no_su"), ("fichier(s) .su sans entrée", "skip.su_empty"),
+    ("arm-none-eabi-objdump introuvable", "skip.no_objdump"), ("taille de pile réservée inconnue", "skip.no_size"),
+    ("Reset_Handler introuvable", "skip.no_reset"), ("graphe d'appels indisponible", "skip.graph"),
+    ("Reset_Handler absent du désassemblage", "skip.not_disasm"))
+_STACK_CORE = re.compile(r"pile (?:dépassée, )?pire cas (?P<worst>\d+) o sur (?P<size>\d+) o réservés \((?P<pct>[\d.]+) %\) : "
+                         r"fil principal (?P<thread>\d+) o \[.*?\] \+ trame d'exception (?P<frame>\d+) o \+ handler le plus "
+                         r"gourmand (?P<isr>\d+) o(?: \((?P<isr_name>[^)]*)\))?\.")
+
+
+def _stack_detail(verdict: str, msg: str) -> tuple[str, dict]:
+    """(variante, params) du détail de la règle pile, déduits du message d'`stackcheck.analyze`."""
+    if verdict == "SKIP":
+        for prefix, code in _STACK_SKIPS:
+            if prefix in msg:
+                p: dict = {}
+                if code == "skip.su_empty":
+                    p["n"] = int(msg.split(" ", 1)[0])
+                elif code == "skip.graph":
+                    p["error"] = msg.split(" : ", 1)[-1]
+                return "stack." + code, p
+        return "stack.skip.no_su", {}
+    m = _STACK_CORE.search(msg)
+    if m is None:
+        return "stack.skip.no_su", {}
+    p = {k: (int(v) if k in ("worst", "size", "thread", "frame", "isr") else v) for k, v in m.groupdict().items()}
+    p["isr_name"] = p.get("isr_name") or "-"
+    items: list[_Msg] = []
+    crt0 = re.search(r"\(crt0 newlib : ([^)]*?) appellent", msg)
+    if crt0:
+        items.append(_Msg("", "stack.item.crt0", names=crt0.group(1)))
+    unb = re.search(r"non borné : (.*?)(?: \| \d+ fonction\(s\)|\.$)", msg)
+    for part in (unb.group(1).split(" ; ") if unb else []):
+        if part.endswith(" (appel indirect blx rN)"):
+            items.append(_Msg("", "stack.item.indirect", name=part[:-len(" (appel indirect blx rN)")]))
+        elif part.endswith(" (alloca/VLA)"):
+            items.append(_Msg("", "stack.item.alloca", name=part[:-len(" (alloca/VLA)")]))
+        elif part.endswith(" (récursion)"):
+            items.append(_Msg("", "stack.item.recursion", chain=part[:-len(" (récursion)")]))
+    miss = re.search(r"(\d+) fonction\(s\) atteignable\(s\) sans \.su comptée\(s\) à 0 : (.*?)\.(?: |$)", msg)
+    if miss:
+        items.append(_Msg("", "stack.item.missing", n=int(miss.group(1)), names=miss.group(2)))
+    lower = "Borne inférieure" in msg
+    var = {"PASS": "pass", "WARN": "warn", "FAIL": "fail"}[verdict] + ("_lb" if lower and verdict != "PASS" else "")
+    if var.endswith("_lb"):
+        p["items"] = _items(items)
+    return "stack." + var, p
+
+
 def _rule_stack(path: Path, c: board_mod.Core, elf: ELFFile, segs: list[_Seg], syms: dict[str, int],
                 sizes: dict[str, int], b: board_mod.Board, su_dir: str | Path | None) -> RuleResult:
     title = "Pile (pire cas)"
@@ -596,7 +746,8 @@ def _rule_stack(path: Path, c: board_mod.Core, elf: ELFFile, segs: list[_Seg], s
         stack_size=None if st is None else st[1] - st[0],
         frame_bytes=EXC_FRAME_FP_BYTES if c.fpu else EXC_FRAME_BYTES, warn_pct=USAGE_WARN_PCT,
         crt0_targets=_crt0_targets(elf, syms, funcs))
-    return RuleResult("stack", title, verdict, msg, measured, limit)
+    code, params = _stack_detail(verdict, msg)
+    return RuleResult("stack", title, verdict, msg, measured, limit, detail_code=_D + code, detail_params=params)
 
 
 # ----------------------------------------------------------------------------- règle 6
@@ -627,39 +778,45 @@ def _atoc_entries(data: Any, key: str = "") -> list[tuple[str, dict]]:
 def _rule_atoc(b: board_mod.Board, core_id: str, segs: list[_Seg], atoc: str | Path | None) -> RuleResult:
     title = "Cohérence ATOC"
     if atoc is None:
-        return RuleResult("atoc", title, SKIP, "aucun JSON ATOC fourni (--atoc) : règle non évaluée.", None, None)
+        return _res("atoc", title, SKIP, "aucun JSON ATOC fourni (--atoc) : règle non évaluée.", None, None, "skip")
     path = Path(atoc)
     try:
         entries = _atoc_entries(json.loads(path.read_text(encoding="utf-8")))
     except (OSError, ValueError) as e:
-        return RuleResult("atoc", title, FAIL, f"JSON ATOC illisible ({path}) : {e}.", None, None)
+        return _res("atoc", title, FAIL, f"JSON ATOC illisible ({path}) : {e}.", None, None, "unreadable",
+                    path=str(path), error=str(e))
     mine = [(n, e) for n, e in entries if str(e["cpu_id"]).lower() == core_id]
     if not mine:
-        return RuleResult("atoc", title, FAIL,
-                          f"aucune entrée cpu_id={core_id.upper()} dans {path.name} "
-                          f"(cpu_id présents : {sorted({str(e['cpu_id']) for _, e in entries})}).", None, None)
+        present = sorted({str(e['cpu_id']) for _, e in entries})
+        return _res("atoc", title, FAIL,
+                    f"aucune entrée cpu_id={core_id.upper()} dans {path.name} (cpu_id présents : {present}).",
+                    None, None, "no_entry", cpu=core_id.upper(), file=path.name, present=", ".join(present))
     if not any(s.filesz for s in segs):
-        return RuleResult("atoc", title, FAIL, "image sans donnée chargée.", None, None)
+        return _res("atoc", title, FAIL, "image sans donnée chargée.", None, None, "no_data")
     start, end = _image_extent(b, core_id, segs)
     size = end - start
-    problems: list[str] = []
+    problems: list[_Msg] = []
 
     for name, e in mine:
         addr = _addr(e.get("mramAddress", e.get("loadAddress")))
         if addr is None:
-            problems.append(f"{name} : ni mramAddress ni loadAddress exploitable")
+            problems.append(_Msg(f"{name} : ni mramAddress ni loadAddress exploitable", "atoc.item.no_addr", name=name))
         elif addr != start:
-            problems.append(f"{name} : mramAddress {_hex(addr)} ≠ début de l'image {_hex(start)}")
+            problems.append(_Msg(f"{name} : mramAddress {_hex(addr)} ≠ début de l'image {_hex(start)}",
+                                 "atoc.item.addr_mismatch", name=name, addr=_hex(addr), start=_hex(start)))
 
     reg = b.region_at(start, core_id)
     slot = None
     if reg is not None and reg.kind in ("mram", "xip"):
         slot = _slot_for(b, core_id, reg)
     if slot is None:
-        problems.append(f"début de l'image {_hex(start)} hors MRAM/XIP : pas de slot ATOC pour {core_id}")
+        problems.append(_Msg(f"début de l'image {_hex(start)} hors MRAM/XIP : pas de slot ATOC pour {core_id}",
+                             "atoc.item.no_slot", start=_hex(start), core=core_id))
     elif not (slot.base <= start and end <= slot.end):
-        problems.append(f"image {_hex(start)}..{_hex(end)} ({size} o) ne tient pas dans le slot "
-                        f"{slot.name} [{_hex(slot.base)}, {_hex(slot.end)})")
+        problems.append(_Msg(f"image {_hex(start)}..{_hex(end)} ({size} o) ne tient pas dans le slot "
+                             f"{slot.name} [{_hex(slot.base)}, {_hex(slot.end)})", "atoc.item.no_fit",
+                             start=_hex(start), end=_hex(end), size=size, slot=slot.name, base=_hex(slot.base),
+                             slot_end=_hex(slot.end)))
 
     for name, e in entries:
         cid = str(e["cpu_id"]).lower()
@@ -674,8 +831,9 @@ def _rule_atoc(b: board_mod.Board, core_id: str, segs: list[_Seg], atoc: str | P
         if binary and (path.parent / str(binary)).is_file():
             other_end = addr + max((path.parent / str(binary)).stat().st_size, 1)
         if addr < end and start < other_end:
-            problems.append(f"chevauchement avec {name} ({cid}, {_hex(addr)}..{_hex(other_end)}) : "
-                            f"image {_hex(start)}..{_hex(end)}")
+            problems.append(_Msg(f"chevauchement avec {name} ({cid}, {_hex(addr)}..{_hex(other_end)}) : "
+                                 f"image {_hex(start)}..{_hex(end)}", "atoc.item.overlap", name=name, cid=cid,
+                                 addr=_hex(addr), other_end=_hex(other_end), start=_hex(start), end=_hex(end)))
         try:
             b.core(cid)
         except KeyError:
@@ -684,16 +842,19 @@ def _rule_atoc(b: board_mod.Board, core_id: str, segs: list[_Seg], atoc: str | P
         if oreg is not None and oreg.kind in ("mram", "xip"):
             oslot = _slot_for(b, cid, oreg)
             if oslot is not None and not (oslot.base <= addr and other_end <= oslot.end):
-                problems.append(f"{name} ({cid}) @ {_hex(addr)} hors de son slot {oslot.name}")
+                problems.append(_Msg(f"{name} ({cid}) @ {_hex(addr)} hors de son slot {oslot.name}",
+                                     "atoc.item.other_slot", name=name, cid=cid, addr=_hex(addr), slot=oslot.name))
 
-    measured = f"image {_hex(start)}..{_hex(end)} ({size} o)"
+    measured = _Msg(f"image {_hex(start)}..{_hex(end)} ({size} o)", "atoc.measured",
+                    start=_hex(start), end=_hex(end), size=size)
     limit = f"slot {slot.name} [{_hex(slot.base)}, {_hex(slot.end)})" if slot else None
     if problems:
-        return RuleResult("atoc", title, FAIL, "; ".join(problems) + ".", measured, limit)
-    return RuleResult("atoc", title, PASS,
-                      f"{', '.join(n for n, _ in mine)} : adresse = début de l'image ({_hex(start)}), image "
-                      f"({size} o) dans son slot {slot.name}, aucun chevauchement avec les autres entrées "
-                      f"({len(entries) - len(mine)}).", measured, limit)
+        return _res("atoc", title, FAIL, "; ".join(problems) + ".", measured, limit, "fail", items=_items(problems))
+    return _res("atoc", title, PASS,
+                f"{', '.join(n for n, _ in mine)} : adresse = début de l'image ({_hex(start)}), image "
+                f"({size} o) dans son slot {slot.name}, aucun chevauchement avec les autres entrées "
+                f"({len(entries) - len(mine)}).", measured, limit, "pass", names=", ".join(n for n, _ in mine),
+                start=_hex(start), size=size, slot=slot.name, others=len(entries) - len(mine))
 
 
 # ----------------------------------------------------------------------------- orchestration
@@ -705,8 +866,8 @@ def _rule_npu(b: board_mod.Board, core_id: str, npu_report: str | Path | None) -
     Lève ``ValueError`` si le rapport est illisible ou mal formé (→ code 2 dans ``main``)."""
     title = "Arena NPU"
     if npu_report is None:
-        return RuleResult("npu", title, SKIP, "aucun rapport NPU fourni (--npu-report) : règle non évaluée.",
-                          None, None)
+        return _res("npu", title, SKIP, "aucun rapport NPU fourni (--npu-report) : règle non évaluée.",
+                    None, None, "skip")
     from . import npu as npu_mod  # import tardif : npu.py est optionnel pour le reste du checker
 
     path = Path(npu_report)
@@ -720,10 +881,10 @@ def _rule_npu(b: board_mod.Board, core_id: str, npu_report: str | Path | None) -
     budget = npu_mod.sram_budget_bytes(b, core_id)
     name, peak = max(peaks.items(), key=lambda kv: kv[1])
     if peak > budget:
-        return RuleResult("npu", title, FAIL,
-                          f"arena NPU {name} = {peak} o > budget SRAM de {core_id} = {budget} o.", peak, budget)
-    return RuleResult("npu", title, PASS,
-                      f"arena NPU max ({name}) = {peak} o <= budget SRAM de {core_id} = {budget} o.", peak, budget)
+        return _res("npu", title, FAIL, f"arena NPU {name} = {peak} o > budget SRAM de {core_id} = {budget} o.",
+                    peak, budget, "fail", name=name, peak=peak, core=core_id, budget=budget)
+    return _res("npu", title, PASS, f"arena NPU max ({name}) = {peak} o <= budget SRAM de {core_id} = {budget} o.",
+                peak, budget, "pass", name=name, peak=peak, core=core_id, budget=budget)
 
 
 def run(elf_path: str | Path, core: str, atoc: str | Path | None = None, *,
@@ -775,6 +936,31 @@ def _find_elf(target: Path) -> Path | None:
     return None
 
 
+def rule_summary(r: RuleResult, lang: str | None = None) -> str:
+    """Synthèse d'une règle dans la langue demandée (titre + verdict + mesure/limite) : le détail reste en français."""
+    lg = lang or get_lang()
+    p = {"title": t(r.code, lg), "verdict": t(f"check.verdict.{r.verdict}", lg)}
+    # mesure/limite : seulement les nombres ; les textes descriptifs (français) restent dans le rapport
+    m = r.measured if isinstance(r.measured, (int, float)) else None
+    lim = r.limit if isinstance(r.limit, (int, float)) else None
+    if m is None and lim is None:
+        return t("check.summary_nolimit", lg, **p)
+    return t("check.summary", lg, measured="-" if m is None else m, limit="-" if lim is None else lim, **p)
+
+
+def _cli_line(r: RuleResult) -> str:
+    """Ligne CLI d'une règle : message français en `fr` ; sinon synthèse traduite + détail traduit."""
+    lg = get_lang()
+    if lg == "fr":
+        return r.message
+    detail = render_detail(r.detail_code, r.detail_params, lg)
+    line = f"{rule_summary(r, lg)} — {detail}" if detail else rule_summary(r, lg)
+    m, lim = _texts(r.measured).get(lg), _texts(r.limit).get(lg)
+    if m or lim:
+        line += " " + t("check.cli.mlimit", lg, measured=m or "-", limit=lim or "-")
+    return line
+
+
 def main(target: str | Path, core: str, atoc: str | Path | None = None,
          out_dir: str | Path = "reports", su_dir: str | Path | None = None,
          npu_report: str | Path | None = None, slot_profile: str | None = None) -> int:
@@ -791,17 +977,17 @@ def main(target: str | Path, core: str, atoc: str | Path | None = None,
             stream.reconfigure(encoding="utf-8")
     elf = _find_elf(Path(target))
     if elf is None:
-        print(f"erreur : aucun ELF trouvé pour {target}", file=sys.stderr)
+        print(tr("cli.error", msg=tr("check.no_elf", target=target)), file=sys.stderr)
         return 2
     try:
         rep = run(elf, core, atoc, su_dir=su_dir, npu_report=npu_report,
                   slot_profile=slot_profile)
     except (KeyError, ValueError, OSError) as e:
-        print(f"erreur : {e}", file=sys.stderr)
+        print(tr("cli.error", msg=e), file=sys.stderr)
         return 2
     json_path, html_path = report_mod.write(rep, out_dir)
-    print(f"{elf} → {core} : {rep.verdict}")
+    print(tr("check.result", elf=elf, core=core, verdict=rep.verdict))
     for r in rep.rules:
-        print(f"  [{r.verdict:<4}] {r.id:<9} {r.message}")
-    print(f"rapport : {json_path} ; {html_path}")
+        print(f"  [{r.verdict:<4}] {r.id:<9} {_cli_line(r)}")
+    print(tr("check.report", json=json_path, html=html_path))
     return 1 if rep.verdict == FAIL else 0

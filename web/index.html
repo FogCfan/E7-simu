@@ -27,8 +27,16 @@
   <button role="tab" id="tab-import" aria-controls="view-import" aria-selected="false" data-tab="import" data-i18n="tab_import">Importer</button>
   <button role="tab" id="tab-verify" aria-controls="view-verify" aria-selected="false" data-tab="verify" data-i18n="tab_verify">Vérification</button>
   <button role="tab" id="tab-sim" aria-controls="view-sim" aria-selected="false" data-tab="sim" data-i18n="tab_sim">Simulation</button>
+  <button role="tab" id="tab-recap" aria-controls="view-recap" aria-selected="false" data-tab="recap" data-i18n="tab_recap">Récap</button>
+  <button role="tab" id="tab-guide" aria-controls="view-guide" aria-selected="false" data-tab="guide" data-i18n="tab_guide">Guide</button>
 </nav>
 <main id="main">
+  <aside id="welcome" class="welcome" hidden>
+    <div><strong data-i18n="wel_title">Bienvenue dans E7 Twin</strong>
+      <ol><li data-i18n="wel_1">Importer : déposez votre programme (onglet Importer).</li><li data-i18n="wel_2">Simuler : lancez-le dans l'onglet Simulation.</li><li data-i18n="wel_3">Générer un récap : mettez en pause, puis « Générer un récap ».</li></ol>
+      <a href="#guide" id="wel-guide" data-i18n="wel_link">Ouvrir le guide</a></div>
+    <button id="wel-close" type="button" data-i18n="wel_close">Fermer</button>
+  </aside>
   <div id="error-banner" class="banner" role="alert" hidden></div>
 
   <section id="view-programs" role="tabpanel" aria-labelledby="tab-programs">
@@ -125,11 +133,51 @@ int main(void) {
     </div>
   </section>
 
+  <section id="view-guide" role="tabpanel" aria-labelledby="tab-guide" hidden>
+    <div class="card"><div class="guide-head"><h2 data-i18n="tab_guide">Guide</h2><select id="guide-sel" aria-label="Guide"></select></div>
+      <p id="guide-msg" class="muted" hidden></p>
+      <p id="guide-lang" class="muted" data-i18n="guide_fr_only" hidden>Guide disponible en français uniquement</p>
+      <div class="guide-body"><nav id="guide-toc" aria-label="Sommaire"></nav><article id="guide-doc"></article></div></div>
+  </section>
+
+  <section id="view-recap" role="tabpanel" aria-labelledby="tab-recap" hidden>
+    <div class="card"><h2 data-i18n="recap_list">Récaps enregistrés</h2>
+      <p id="recap-empty" class="muted" data-i18n="recap_none">Aucun récap : mettez une simulation en pause puis cliquez sur « Générer un récap ».</p>
+      <table id="recap-table" hidden><thead><tr><th data-i18n="recap_prog">Programme</th><th data-i18n="recap_date">Date</th><th data-i18n="recap_dur">Durée virtuelle</th><th></th></tr></thead><tbody id="recap-rows"></tbody></table>
+    </div>
+    <div id="recap-detail" hidden>
+      <div class="card"><h2 id="recap-title"></h2>
+        <div class="controls" role="group" aria-label="Lecteur">
+          <button id="rp-play" type="button">▶</button>
+          <label class="inline"><span data-i18n="recap_speed">Vitesse</span> <select id="rp-speed"><option value="0.5">×0,5</option><option value="1" selected>×1</option><option value="2">×2</option><option value="5">×5</option><option value="10">×10</option></select></label>
+          <label class="inline"><span data-i18n="recap_at">Instant (s)</span> <input type="number" id="rp-t" min="0" step="0.1" size="8"></label>
+          <span id="rp-dur" class="muted"></span>
+        </div>
+        <input type="range" id="rp-bar" min="0" max="1000" value="0" step="1" class="rp-bar" aria-label="Temps">
+        <canvas id="rp-npubar" class="rp-npubar" height="10" aria-hidden="true"></canvas>
+        <div class="recap-grid">
+          <div><h3 data-i18n="recap_load">Charge des cœurs (%)</h3><div id="rc-load"></div></div>
+          <div><h3 data-i18n="recap_mem">Mémoire : watermark (%)</h3><div id="rc-mem"></div></div>
+        </div>
+        <div id="rp-stack" class="muted"></div>
+        <div class="recap-grid">
+          <div><h3>UART</h3><pre id="rp-uart" class="uart"></pre></div>
+          <div><h3 data-i18n="recap_events">Événements</h3><pre id="rp-events" class="uart"></pre>
+            <h3 data-i18n="recap_npu">Jobs NPU</h3><div id="rp-npu" class="muted"></div></div>
+        </div>
+        <h3 data-i18n="recap_screen">Écran</h3>
+        <p><img id="rp-frame" alt="" class="rp-frame" hidden><span id="rp-noframe" class="muted"></span></p>
+      </div>
+      <div class="card" id="recap-bilan"></div>
+    </div>
+  </section>
+
   <section id="view-sim" role="tabpanel" aria-labelledby="tab-sim" hidden>
     <div class="controls simbar" role="group" aria-label="Contrôle de la simulation">
     <button id="btn-start" type="button">▶ <span data-i18n="start">Démarrer</span></button>
     <button id="btn-pause" type="button">⏸ <span data-i18n="pause">Pause</span></button>
     <button id="btn-reset" type="button">↺ <span data-i18n="reset">Réinitialiser</span></button>
+    <button id="btn-recap" type="button" disabled data-i18n="recap_btn" data-i18n-title="recap_btn_tip" title="Disponible quand la simulation est en pause">Générer un récap</button>
     <label id="lbl-accel" class="inline" data-i18n-title="accel_tip" title="Saute les périodes de veille : la simulation va bien plus vite que le temps réel, les animations défilent en accéléré"><input type="checkbox" id="chk-accel" disabled> <span data-i18n="accel">Accéléré</span></label>
     <span id="sim-state" class="badge state-stopped" role="status" aria-live="polite">arrêtée</span>
     <span id="sim-fake" class="badge fake" hidden>données factices</span>
@@ -174,11 +222,11 @@ int main(void) {
     <div class="map-layout">
       <div class="card map-card">
         <svg id="map" viewBox="0 0 960 600" role="group" aria-label="Schéma du SoC"></svg>
-        <p class="legend muted">Couleur = charge (cœurs) ou remplissage (mémoires) : <span class="lg lvl-ok">&lt; 70 %</span> <span class="lg lvl-warn">70–85 %</span> <span class="lg lvl-hot">≥ 85 %</span>. Les alias globaux des TCM (sram2…sram5) ne sont pas dessinés. Charge calculée avec CPI = 1 (approximation).</p>
+        <p class="legend muted"><span data-i18n="map_leg1">Couleur = charge (cœurs) ou remplissage (mémoires) :</span> <span class="lg lvl-ok">&lt; 70 %</span> <span class="lg lvl-warn">70–85 %</span> <span class="lg lvl-hot">≥ 85 %</span> <span data-i18n="map_leg2">. Les alias globaux des TCM (sram2…sram5) ne sont pas dessinés. Charge calculée avec CPI = 1 (approximation).</span></p>
       </div>
       <aside id="detail" class="card" aria-live="polite">
-        <h2>Détail</h2>
-        <p class="muted">Cliquer sur un cœur ou une mémoire.</p>
+        <h2 data-i18n="d_detail">Détail</h2>
+        <p class="muted" data-i18n="d_click">Cliquer sur un cœur ou une mémoire.</p>
       </aside>
     </div>
   </section>
@@ -187,10 +235,10 @@ int main(void) {
     <div id="core-tabs" class="subtabs" role="tablist" aria-label="Cœurs exécutables"></div>
     <div id="core-panel">
       <div class="grid2">
-        <div class="card"><h2>Charge (%) — 60 s glissantes</h2><div id="chart-load" class="chart"></div></div>
-        <div class="card"><h2>MIPS — 60 s glissantes</h2><div id="chart-mips" class="chart"></div></div>
+        <div class="card"><h2 data-i18n="ch_load">Charge (%) — 60 s glissantes</h2><div id="chart-load" class="chart"></div></div>
+        <div class="card"><h2 data-i18n="ch_mips">MIPS — 60 s glissantes</h2><div id="chart-mips" class="chart"></div></div>
       </div>
-      <p class="muted">MIPS et charge supposent CPI = 1 (approximation : la charge réelle est généralement plus élevée).</p>
+      <p class="muted" data-i18n="ch_note">MIPS et charge supposent CPI = 1 (approximation : la charge réelle est généralement plus élevée).</p>
       <div class="grid2">
         <div class="card">
           <h2>Fonctions chaudes <span id="prof-fake" class="badge fake" hidden>données factices</span></h2>
@@ -207,22 +255,22 @@ int main(void) {
 
   <section class="sub" id="view-memory" role="tabpanel" aria-labelledby="tab-memory" hidden>
     <div class="card">
-      <h2>Mémoire par région</h2>
-      <p class="muted">Barre pleine : statique (ELF). Barre claire : watermark pile/tas. Alerte au-delà de 85 %. Pour la MRAM et l'OSPI la taille est celle de la région complète (pas du slot ATOC).</p>
+      <h2 data-i18n="mem_by_region">Mémoire par région</h2>
+      <p class="muted" data-i18n="mem_note">Barre pleine : statique (ELF). Barre claire : watermark pile/tas. Alerte au-delà de 85 %. Pour la MRAM et l'OSPI la taille est celle de la région complète (pas du slot ATOC).</p>
       <div id="mem-list" class="memlist"></div>
     </div>
   </section>
 
   <section class="sub" id="view-timeline" role="tabpanel" aria-labelledby="tab-timeline" hidden>
     <div class="card">
-      <h2>Événements</h2>
+      <h2 data-i18n="recap_events">Événements</h2>
       <fieldset class="filters"><legend class="sr">Filtres</legend>
         <label><input type="checkbox" data-kind="mhu" checked> MHU</label>
         <label><input type="checkbox" data-kind="fault" checked> Fault</label>
-        <label><input type="checkbox" data-kind="unmapped" checked> Accès non mappé</label>
+        <label><input type="checkbox" data-kind="unmapped" checked> <span data-i18n="kind_unmapped">Accès non mappé</span></label>
       </fieldset>
-      <table id="tl-table" class="tbl"><thead><tr><th>t (s)</th><th>Type</th><th>Cœur</th><th>Détail</th></tr></thead><tbody></tbody></table>
-      <p id="tl-empty" class="muted">Aucun événement pour l'instant.</p>
+      <table id="tl-table" class="tbl"><thead><tr><th>t (s)</th><th data-i18n="d_type">Type</th><th data-i18n="d_core">Cœur</th><th data-i18n="d_detail">Détail</th></tr></thead><tbody></tbody></table>
+      <p id="tl-empty" class="muted" data-i18n="tl_empty">Aucun événement pour l'instant.</p>
     </div>
   </section>
 
@@ -240,7 +288,7 @@ int main(void) {
   <section class="sub" id="view-npu" role="tabpanel" aria-labelledby="tab-npu" hidden>
     <div class="card">
       <h2>NPU (Ethos-U55)</h2>
-      <p class="muted">Estimation Vela, non mesurée sur carte.</p>
+      <p class="muted" data-i18n="npu_note">Estimation Vela, non mesurée sur carte.</p>
       <div class="inline">
         <label for="npu-select">Rapport</label>
         <select id="npu-select"></select>
@@ -251,6 +299,7 @@ int main(void) {
   </section>
   </section>
 </main>
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
 <script src="vendor/uPlot.iife.min.js"></script>
 <script src="app.js"></script>

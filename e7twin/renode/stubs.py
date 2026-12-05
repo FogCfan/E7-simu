@@ -124,7 +124,7 @@ def _npu_overlay(board: Board, outdir: Path, port: int) -> list[str]:
                 continue
             nvic = "nvic_" + core.split("_", 1)[1]
             params = {"NPU_CONFIG": NPU_CONFIG[p.attrs.get("macs", 256)], "NPU_ID": NPU_ID, "WORKER_PORT": port,
-                      "MEMS": mems, "ARENA_MAX": NPU_ARENA_MAX, "NVIC": nvic, "IRQ_NUMBER": p.irq[core]}
+                      "MEMS": mems, "ARENA_MAX": NPU_ARENA_MAX, "NPU_CORE": core, "NVIC": nvic, "IRQ_NUMBER": p.irq[core]}
             script = _script_file(p.name, params, outdir, ETHOSU_SCRIPT)
             L += [f"{p.name}: Python.PythonPeripheral @ {{",
                   f"    sysbus new Bus.BusPointRegistration {{ address: 0x{p.base:08x}; cpu: {renode_cpu_name(core)} }}",

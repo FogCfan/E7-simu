@@ -1,3 +1,5 @@
+Français | [English](INSTALL.en.md) | [中文](INSTALL.zh.md)
+
 # Guide d'installation E7 Twin
 
 Statut de vérification : **Windows 11 = utilisé au quotidien. macOS et Linux = jamais testés** (voir `docs/MACOS.md`).
